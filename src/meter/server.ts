@@ -73,11 +73,13 @@ export function llmComplete(
   env: Record<string, string | undefined>,
   timeoutMs = LLM_TIMEOUT_MS,
 ): (prompt: string, tier?: Tier) => Promise<string> {
-  const { LLM_BASE_URL: base, LLM_API_KEY: key } = env;
+  const key = env.LLM_API_KEY || env.NVIDIA_API_KEY;
+  const base = env.LLM_BASE_URL || (env.NVIDIA_API_KEY ? 'https://integrate.api.nvidia.com/v1' : undefined);
   if (!base) throw new Error('LLM_BASE_URL is not set');
+  const fallbackModel = env.LLM_MODEL || (env.NVIDIA_API_KEY ? 'meta/llama-3.1-70b-instruct' : '');
   const models: Record<Tier, string> = {
-    fast: env.LLM_MODEL_FAST || env.LLM_MODEL || '',
-    strong: env.LLM_MODEL_STRONG || env.LLM_MODEL || '',
+    fast: env.LLM_MODEL_FAST || fallbackModel,
+    strong: env.LLM_MODEL_STRONG || fallbackModel,
   };
   if (!models.fast) throw new Error('LLM_MODEL_FAST is not set (and neither is LLM_MODEL)');
   if (!models.strong) throw new Error('LLM_MODEL_STRONG is not set (and neither is LLM_MODEL)');
