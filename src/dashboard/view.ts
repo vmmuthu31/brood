@@ -1,0 +1,184 @@
+// Live dashboard data and self-contained HTML view for Brood (Foundry, Underwriter, ENS, and Replay).
+import { loadService, signedVerdictOf } from '../foundry/pipeline.ts';
+import { DEFAULT_ECONOMY_CONFIG, economy } from '../kernel/economy.ts';
+import type { EventStore } from '../kernel/events.ts';
+import type { Ledger } from '../ledger/ledger.ts';
+import { serviceSubname } from '../registry/ens.ts';
+import type { Underwriter } from '../underwriter/agent.ts';
+import { MAX_COVER_TINYBARS } from '../underwriter/policy.ts';
+import { PRICE_SHOCK_SCENARIO, replayComparison } from '../underwriter/replay.ts';
+
+const decimals = <T extends object>(value: T) =>
+  Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'bigint' ? v.toString() : v]));
+
+export interface DashboardSnapshot {
+  generatedAt: string;
+  foundryId: string;
+  coverageCapTinybars: string;
+  books: Record<string, string>;
+  economy: { mode: string; marginBps: number; allowRepair: boolean; accept: boolean };
+  services: Array<{
+    id: string;
+    ensName: string;
+    state: string;
+    need: string;
+    pricePerCall: string;
+    activationFee: string;
+    coverTinybars: string;
+    verdict?: string;
+    coverStatus?: string;
+  }>;
+  replay: {
+    scenario: string;
+    agentBeatBaseline: boolean;
+    summary: string;
+    agent: Record<string, unknown>;
+    baseline: Record<string, unknown>;
+  };
+}
+
+export async function buildDashboardSnapshot(opts: {
+  store: EventStore;
+  ledger: Ledger;
+  foundryId: string;
+  underwriter?: Underwriter;
+}): Promise<DashboardSnapshot> {
+  const books = opts.ledger.books();
+  const econ = economy(books, DEFAULT_ECONOMY_CONFIG);
+  const ids = [...new Set(opts.store.all().map((e) => e.serviceId))];
+  const services = ids
+    .map((id) => loadService(opts.store, id))
+    .filter((s): s is NonNullable<typeof s> => s !== undefined)
+    .map((s) => {
+      const cap = s.activationFee < MAX_COVER_TINYBARS ? s.activationFee : MAX_COVER_TINYBARS;
+      const v = signedVerdictOf(opts.store, s.id);
+      return {
+        id: s.id,
+        ensName: serviceSubname(s.id),
+        state: s.state,
+        need: s.need,
+        pricePerCall: s.pricePerCall.toString(),
+        activationFee: s.activationFee.toString(),
+        coverTinybars: cap.toString(),
+        ...(v !== undefined && { verdict: v.payload.verdict }),
+        ...(opts.underwriter !== undefined && { coverStatus: opts.underwriter.status(s.id) }),
+      };
+    });
+
+  const cmp = await replayComparison(PRICE_SHOCK_SCENARIO);
+  return {
+    generatedAt: new Date().toISOString(),
+    foundryId: opts.foundryId,
+    coverageCapTinybars: MAX_COVER_TINYBARS.toString(),
+    books: decimals(books) as Record<string, string>,
+    economy: { mode: econ.mode, marginBps: econ.marginBps, allowRepair: econ.allowRepair, accept: econ.accept },
+    services,
+    replay: {
+      scenario: cmp.scenario,
+      agentBeatBaseline: cmp.agentBeatBaseline,
+      summary: cmp.summary,
+      agent: decimals(cmp.agent),
+      baseline: decimals(cmp.baseline),
+    },
+  };
+}
+
+export function renderDashboardHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Brood — Autonomous Agent Economy Dashboard</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#131a26; --border:#232f44; --text:#e6edf7; --muted:#8fa3bf; --accent:#4cc9f0; --ok:#38d399; --warn:#fbbf24; --bad:#f87171; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); padding:24px; }
+    .wrap { max-width:1100px; margin:0 auto; }
+    header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:20px; }
+    h1 { margin:0; font-size:22px; letter-spacing:-0.02em; }
+    .sub { color:var(--muted); font-size:13px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-bottom:20px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; }
+    .label { color:var(--muted); font-size:12px; margin-bottom:6px; }
+    .val { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+    .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+    section { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:18px; }
+    h2 { margin:0 0 12px; font-size:15px; color:var(--accent); }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:500; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; border:1px solid var(--border); }
+    button { background:var(--accent); color:#07111d; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }
+    @media (max-width:640px) { table { display:block; overflow-x:auto; } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Brood — Autonomous Data-Service Foundry &amp; Warranty Vault</h1>
+      <div class="sub" id="meta">Loading live snapshot…</div>
+    </div>
+    <button onclick="load()">Refresh</button>
+  </header>
+
+  <div class="grid" id="books"></div>
+
+  <section>
+    <h2>Underwriter Price-Shock Replay (Agent vs Fixed-Rule Baseline)</h2>
+    <div id="replay-summary" class="sub" style="margin-bottom:10px;"></div>
+    <table>
+      <thead><tr><th>Mode</th><th>Breaches</th><th>Halted Ticks</th><th>Min Ratio (bps)</th><th>Capital Used</th><th>Premiums Earned</th></tr></thead>
+      <tbody id="replay-rows"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Services &amp; ENS Projection</h2>
+    <table>
+      <thead><tr><th>Service</th><th>ENS Name</th><th>State</th><th>Verdict</th><th>Cover</th><th>Price/Call</th><th>Need</th></tr></thead>
+      <tbody id="services"></tbody>
+    </table>
+  </section>
+</div>
+<script>
+const fmt = (n) => Number(n).toLocaleString() + ' tℏ';
+async function load() {
+  const res = await fetch('/dashboard/data');
+  const d = await res.json();
+  document.getElementById('meta').textContent =
+    'Foundry ' + d.foundryId + ' · Economy: ' + d.economy.mode.toUpperCase() +
+    ' · Warranty Cap: 1 HBAR (' + d.coverageCapTinybars + ' tinybars) · ' + d.generatedAt;
+  const b = d.books;
+  const cards = [
+    ['External Revenue', fmt(b.externalRevenue), 'ok'],
+    ['Net Margin', fmt(b.netMargin), BigInt(b.netMargin) >= 0n ? 'ok' : 'bad'],
+    ['Capital', fmt(b.capital), ''],
+    ['Internal Costs', fmt(b.internalCosts), 'warn'],
+    ['Vault Deposited', fmt(b.deposited), ''],
+    ['Economy Mode', d.economy.mode.toUpperCase() + ' (' + (d.economy.marginBps / 100) + '%)', '']
+  ];
+  document.getElementById('books').innerHTML = cards.map(([k, v, cls]) =>
+    '<div class="card"><div class="label">' + k + '</div><div class="val ' + cls + '">' + v + '</div></div>'
+  ).join('');
+  document.getElementById('replay-summary').textContent = d.replay.scenario + ' — ' + d.replay.summary;
+  const rows = [d.replay.agent, d.replay.baseline].map(r =>
+    '<tr><td><strong>' + r.mode + '</strong></td><td>' + r.breaches + '</td><td>' + r.haltedTicks +
+    '</td><td>' + r.minCollateralRatioBps + '</td><td>' + fmt(r.capitalUsed) + '</td><td>' + fmt(r.premiumsEarned) + '</td></tr>'
+  ).join('');
+  document.getElementById('replay-rows').innerHTML = rows;
+  document.getElementById('services').innerHTML = d.services.length === 0
+    ? '<tr><td colspan="7" class="sub">No services requested yet.</td></tr>'
+    : d.services.map(s =>
+      '<tr><td><code>' + s.id.slice(0, 8) + '…</code></td><td><code>' + s.ensName + '</code></td>' +
+      '<td><span class="pill">' + s.state + '</span></td><td>' + (s.verdict || '—') + '</td>' +
+      '<td>' + (s.coverStatus || '—') + ' (' + fmt(s.coverTinybars) + ')</td>' +
+      '<td>' + fmt(s.pricePerCall) + '</td><td>' + s.need.slice(0, 60) + '</td></tr>'
+    ).join('');
+}
+load();
+</script>
+</body>
+</html>`;
+}
