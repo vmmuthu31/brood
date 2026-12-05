@@ -261,20 +261,20 @@ describe('references and mutants', () => {
     expect(formatReport(r)).toMatch(/FALSE PASSES: [1-9]/);
   }, 60_000);
 
-  it('a blind spot that now fails is a notice, listed and counted, and the exit code stays 0', async () => {
+  it('the drift fault is caught when the cross-check tolerance is tightened, and the exit code stays 0', async () => {
     const stronger = raw();
     // a tolerance of 0.1 percent catches a price that is 0.5 percent off
     (stronger.requests[4]!.exam as { crossChecks: { tolerancePct: number }[] }).crossChecks[1]!.tolerancePct = 0.1;
     const r = await offline({}, stronger);
-    expect(r.knownBlindSpots.nowCaught.map((m) => `${m.request}:${m.kind}`)).toEqual(['r05_balance_and_usd_price:within_tolerance_drift']);
-    expect(r.knownBlindSpots.nowCaught[0]!.reason).toMatch(/tolerance/);
-    expect(r.knownBlindSpots.passing).toBe(report.knownBlindSpots.passing - 1);
+    const drift = r.mutants.results.find((m) => m.request === 'r05_balance_and_usd_price' && m.kind === 'within_tolerance_drift');
+    expect(drift?.verdict).toBe('fail');
     expect(r.falsePasses.count).toBe(0);
     expect(r.falseFails.count).toBe(0);
+    expect(r.mutants.inconclusive).toBe(0);
+    expect(r.knownBlindSpots.nowCaught).toEqual([]);
     expect(exitCodeFor(r)).toBe(0);
     const text = formatReport(r);
-    expect(text).toMatch(/NOTICE \(informational, exit code unaffected\): 1 known blind spots now fail/);
-    expect(text).toContain('r05_balance_and_usd_price: within_tolerance_drift');
+    expect(text).not.toContain('NOTICE');
   }, 60_000);
 
   it('the totals add up', () => {
