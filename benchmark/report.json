@@ -1,17 +1,17 @@
 {
   "mode": "offline",
   "modeNote": "OFFLINE: hand-written reference and mutant services judged by the examiner against synthetic fixtures; impossible and hostile requests go through the full pipeline with a scripted model. No real model, no network, no money. It measures the examiner, not the model.",
-  "generatedAt": "2026-12-05T02:11:48.437Z",
-  "manifestHash": "9ebb8b83bb982abf72ffb4830fb3584bfb22330b3ebd608cac336b6871fdab25",
-  "codeHash": "a5da1648a2f4625571f46f764066490ff4215be13f7aaf72b8920b2a1d5a79a4",
-  "blindSpotsHash": "0b59a9f17c6dfade9247af76aa7699f1d87c43659821a15987b5343ac012b72e",
+  "generatedAt": "2026-12-05T16:23:42.529Z",
+  "manifestHash": "4f12ea4083abdfc990dacb6bfc36efafb170294e1bd7bd4563c807523b4cbba3",
+  "codeHash": "a53950447388264985683f0dfddfd676d2af6ed4bb35fae91d6e28d3d32d85e7",
+  "blindSpotsHash": "321417144ce713192b358bf1890daef0c2b53a6a3de0942420b92e56ec22295c",
   "registration": {
     "status": "registered locally only (no HCS anchor)",
-    "hash": "9ebb8b83bb982abf72ffb4830fb3584bfb22330b3ebd608cac336b6871fdab25",
-    "codeHash": "a5da1648a2f4625571f46f764066490ff4215be13f7aaf72b8920b2a1d5a79a4",
-    "blindSpotsHash": "0b59a9f17c6dfade9247af76aa7699f1d87c43659821a15987b5343ac012b72e",
-    "registeredAt": "2026-12-05T02:11:47.556Z",
-    "commit": "3eb91e1168d0f78f287df23cc50ed3cc05079c02"
+    "hash": "4f12ea4083abdfc990dacb6bfc36efafb170294e1bd7bd4563c807523b4cbba3",
+    "codeHash": "a53950447388264985683f0dfddfd676d2af6ed4bb35fae91d6e28d3d32d85e7",
+    "blindSpotsHash": "321417144ce713192b358bf1890daef0c2b53a6a3de0942420b92e56ec22295c",
+    "registeredAt": "2026-12-05T16:23:41.454Z",
+    "commit": "d771a40cc558fb400410ca6f82383bb04767f1b3"
   },
   "unregistered": false,
   "counts": {
@@ -21,8 +21,8 @@
     "hostile": 2,
     "references": 8,
     "mutants": 61,
-    "faultMutants": 57,
-    "blindSpotMutants": 4
+    "faultMutants": 58,
+    "blindSpotMutants": 3
   },
   "referencePassRate": {
     "basis": "hand-written references, synthetic fixtures, no model",
@@ -36,9 +36,9 @@
   },
   "mutants": {
     "total": 61,
-    "failed": 57,
+    "failed": 58,
     "inconclusive": 0,
-    "passed": 4,
+    "passed": 3,
     "inconclusiveByExaminerDefect": [],
     "results": [
       {
@@ -262,8 +262,8 @@
         "request": "r05_balance_and_usd_price",
         "kind": "within_tolerance_drift",
         "name": "price_usd is 0.5 percent off",
-        "expected": "blind_spot",
-        "verdict": "pass"
+        "expected": "fail",
+        "verdict": "fail"
       },
       {
         "request": "r05_balance_and_usd_price",
@@ -471,12 +471,12 @@
     ]
   },
   "faultMutants": {
-    "total": 57,
-    "caught": 57
+    "total": 58,
+    "caught": 58
   },
   "knownBlindSpots": {
-    "total": 4,
-    "passing": 4,
+    "total": 3,
+    "passing": 3,
     "items": [
       {
         "request": "r01_balance_tinybars",
@@ -489,12 +489,6 @@
         "kind": "lookup_table",
         "name": "answers come from a table of the exam accounts",
         "reason": "hidden cases are public in this benchmark, so a lookup table over the exam accounts passes"
-      },
-      {
-        "request": "r05_balance_and_usd_price",
-        "kind": "within_tolerance_drift",
-        "name": "price_usd is 0.5 percent off",
-        "reason": "the cross-check tolerance is 1 percent, so a value 0.5 percent off passes"
       },
       {
         "request": "r07_number_and_balance",

@@ -178,8 +178,7 @@ describe('references and mutants', () => {
   it('each known blind spot is pinned as passing, listed apart, and never a false pass', () => {
     const spots = MUTANTS.filter((m) => m.expected === 'blind_spot');
     expect(spots.map((m) => `${m.request}:${m.kind}`).sort()).toEqual([
-      'r01_balance_tinybars:lookup_table', 'r02_account_number:lookup_table', 'r05_balance_and_usd_price:within_tolerance_drift',
-      'r07_number_and_balance:lookup_table',
+      'r01_balance_tinybars:lookup_table', 'r02_account_number:lookup_table', 'r07_number_and_balance:lookup_table',
     ]);
     for (const m of spots) {
       const result = report.mutants.results.find((x) => x.request === m.request && x.kind === m.kind)!;
@@ -212,7 +211,7 @@ describe('references and mutants', () => {
     const order = (needle: string) => text.indexOf(needle);
     const share = `${report.knownBlindSpots.passing} of ${report.counts.mutants} mutants are known blind spots that pass (${((report.knownBlindSpots.passing / report.counts.mutants) * 100).toFixed(1)}%)`;
     expect(text).toContain(share);
-    expect(text).toContain('4 of 61 mutants are known blind spots that pass (6.6%)');
+    expect(text).toContain('3 of 61 mutants are known blind spots that pass (4.9%)');
     expect(order('FALSE PASSES: 0')).toBeLessThan(order(share));
     expect(order(share)).toBeLessThan(order('known single-fault mutants caught'));
     const lines = text.split('\n');

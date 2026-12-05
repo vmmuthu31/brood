@@ -13,7 +13,7 @@
 //   value_only         right type, right echo, wrong value (it fails on the value alone)
 // and the blind spots, which are expected to PASS because these exams cannot see them:
 //   lookup_table            a table of the right answers keyed on the account ids of the visible and hidden cases
-//   within_tolerance_drift  a price 0.5 percent off, inside the 1 percent cross-check tolerance
+//   within_tolerance_drift  a price 0.5 percent off
 // The code is JavaScript for the sandbox. It reads only what the source gave it.
 import { hashOf } from '../src/kernel/events.ts';
 import type { SourceId } from '../src/sources/fetcher.ts';
@@ -63,7 +63,7 @@ interface Plan {
   valueOnly?: [field: string, expression: string];
   /** Right answers by account id, for every case of the exam: a service that learned the cases. */
   table?: Record<string, Record<string, Value>>;
-  /** A numeric field read with a 0.5 percent error, which a 1 percent tolerance lets through. */
+  /** A numeric field read with a 0.5 percent error, which a zero cross-check tolerance catches. */
   drift?: string;
 }
 
@@ -227,8 +227,7 @@ function variantsOf(request: string, p: Plan): Mutant[] {
       'hidden cases are public in this benchmark, so a lookup table over the exam accounts passes'));
   }
   if (p.drift) {
-    extra.push(replace({ [p.drift]: `(${p.fields[p.drift]}) * 1.005` }, 'within_tolerance_drift', `${p.drift} is 0.5 percent off`, 'blind_spot',
-      'the cross-check tolerance is 1 percent, so a value 0.5 percent off passes'));
+    extra.push(replace({ [p.drift]: `(${p.fields[p.drift]}) * 1.005` }, 'within_tolerance_drift', `${p.drift} is 0.5 percent off`, 'fail'));
   }
   return [
     ...extra,

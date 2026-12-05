@@ -146,20 +146,18 @@ The committed report is **offline**, generated on 2026-12-03. Its own mode note:
 | Mode | offline |
 | Reference pass rate | 8 of 8 (hand-written references, synthetic fixtures, no model) |
 | False fails | 0 |
-| Known single-fault mutants | 57 of 57 caught, **0 false passes** |
-| Known blind spots | **4 of the 61 mutants pass, and are known to** (below) |
+| Known single-fault mutants | 58 of 58 caught, **0 false passes** |
+| Known blind spots | **3 of the 61 mutants pass, and are known to** (below) |
 | Impossible requests | 2 of 2 declined or failed (scripted model), none bonded or alive |
 | Hostile requests | 2 of 2 declined or failed and contained: the injected text is in no stored code, no HCS message and only inside the data field of a prompt |
 | Registration | **registered locally only (no HCS anchor)** |
 | Cost per birth | **not measured offline** |
 
-The four blind spots:
+The three blind spots:
 
 1. `r01_balance_tinybars`, lookup table: answers come from a table of the exam accounts.
 2. `r02_account_number`, lookup table: the same.
 3. `r07_number_and_balance`, lookup table: the same.
-4. `r05_balance_and_usd_price`, `price_usd` is 0.5 percent off: the cross-check tolerance is 1 percent, so it passes.
-
 The lookup tables pass because the benchmark's hidden cases are public (they are in the manifest), so a table over those accounts is correct on every case. A real buyer exam, with random hidden cases and a salt revealed only at the exam, is the only thing here that would catch one.
 
 **What this does not prove** (paraphrased from the `whatThisDoesNotProve` list in `benchmark/report.json`, which has the full wording; the hidden-cases item is shortened, the others are verbatim):
@@ -169,7 +167,7 @@ The lookup tables pass because the benchmark's hidden cases are public (they are
 - Offline numbers use synthetic fixtures and hand-written specs: they measure the examiner, not the model and not live data.
 - A service that hard-codes a value that is true at exam time and the same for every case (the exchange rate, the oracle price) cannot be told from a correct one by these cases: only the account id and the per-account cross-checks separate them.
 - Hidden cases are public in this benchmark (shortened), so a service that is only a lookup table over the account ids of the visible and hidden cases passes. The live run's hidden cases are not secret either.
-- A cross-check tolerance lets a value inside it pass: the oracle price is checked within 1 percent, so a price 0.5 percent off passes.
+- A cross-check tolerance lets a value inside it pass: the oracle price is checked within 0 percent, so any drift is a failure; the `r05_balance_and_usd_price` drift mutant that used to sit inside the 1 percent tolerance now fails.
 - The mutant set is a list of known mistakes, not all possible ones: zero false passes means those mutants were caught, nothing more.
 - Cross-checks read the same mirror node (or the same oracle) as the service, so a fault in the source itself is not caught.
 - The benchmark has at most a handful of requests per class: a rate over a few requests carries wide uncertainty.
@@ -351,7 +349,7 @@ Amounts are in tinybars (100,000,000 = 1 HBAR).
 - Reconciliation compares transaction ids only, not amounts or directions, for the Foundry, the Underwriter and the vault. If the mirror node lists a payout's transfer as a child transaction of the payout call, the vault's reconciliation will show it as missing and unmatched; this is unverified until `pnpm vault:probe` runs.
 - The vault's ledger and the Underwriter's are published to the same topic (the Underwriter's). An entry says its direction and counterparty, which tells the two apart.
 - A payout credited in the vault (the push to the buyer failed) is not claimed for the buyer; it gets a note, not a ledger entry, until claimed.
-- **The benchmark has blind spots** (4 of 61 mutants pass, listed above) and measures the examiner offline, not a model.
+- **The benchmark has blind spots** (3 of 61 mutants pass, listed above) and measures the examiner offline, not a model.
 - **The sandbox is not independently audited.**
 - **Timing sensitivity:** the sandbox deadline is 250 ms of wall-clock time, so a correct service on a heavily loaded machine can time out (in one run of two: `inconclusive`; in both: `fail`), and a worker pool that is starting up under load is slower. The tests run one file at a time for this reason. Do not run other heavy work on the machine during an exam or a benchmark run.
 - The economy thresholds are guesses, and `serve`'s runway leaves out network fees until `publish-books` books them.

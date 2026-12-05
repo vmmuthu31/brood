@@ -2,7 +2,7 @@
 // `pnpm vault:deploy` and `pnpm vault:probe`; nothing here runs in serve.
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Client, ContractCreateFlow, ContractId } from '@hiero-ledger/sdk';
+import { Client, ContractCreateFlow, ContractId, Hbar } from '@hiero-ledger/sdk';
 import { Interface, type InterfaceAbi } from 'ethers';
 import { operatorKey } from '../ledger/hcs.ts';
 import { MAX_PRICE_AGE_S } from '../underwriter/agent.ts';
@@ -132,6 +132,7 @@ export async function deployVault(o: {
       .setBytecode(ARTIFACT.bytecode.replace(/^0x/, ''))
       .setConstructorParameters(constructorArgs(o))
       .setGas(DEPLOY_GAS)
+      .setMaxTransactionFee(new Hbar(30))
       .execute(client);
     const receipt = await response.getReceipt(client);
     if (receipt.contractId === null) throw new Error('the deploy receipt names no contract');

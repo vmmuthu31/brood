@@ -403,7 +403,7 @@
             "field": "price_usd",
             "source": "oracle.hbar_usd",
             "pointer": "/price_usd",
-            "tolerancePct": 1
+            "tolerancePct": 0
           }
         ]
       },
