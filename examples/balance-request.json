@@ -1,0 +1,63 @@
+{
+  "need": "The HBAR balance, in tinybars, of a Hedera testnet account, together with the account id.",
+  "exam": {
+    "outputSchema": {
+      "account": "string",
+      "balance": "number"
+    },
+    "rules": [
+      {
+        "field": "account",
+        "op": "nonEmpty"
+      },
+      {
+        "field": "balance",
+        "op": "min",
+        "value": 0
+      }
+    ],
+    "maxLatencyMs": 10000,
+    "visible": [
+      {
+        "params": {
+          "account": "0.0.3"
+        },
+        "expect": {
+          "account": "0.0.3"
+        }
+      }
+    ],
+    "asOfOffsetSeconds": 3600,
+    "crossChecks": [
+      {
+        "field": "balance",
+        "source": "mirror.account",
+        "pointer": "/balance/balance",
+        "tolerancePct": 0
+      }
+    ]
+  },
+  "hiddenCases": [
+    {
+      "params": {
+        "account": "0.0.4"
+      },
+      "expect": {
+        "account": "0.0.4"
+      }
+    },
+    {
+      "params": {
+        "account": "0.0.5"
+      },
+      "expect": {
+        "account": "0.0.5"
+      }
+    }
+  ],
+  "pricePerCall": "50000",
+  "activationFee": "1000000",
+  "call": {
+    "account": "0.0.3"
+  }
+}

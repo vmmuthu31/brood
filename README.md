@@ -1,0 +1,384 @@
+# Brood, stage 3
+
+Brood builds a small read-only data service when a buyer asks for one, examines it against test cases the builder never sees, and sells it per call over x402 on Hedera testnet. The wider design is in `docs/superpowers/specs/2026-12-01-brood-design.md`. **Stages 1 to 3 of it are built**, and the stage 4 groundwork is in: the Underwriter's decision engine with its replayed baseline, the ENS subname registry, and the live dashboard. **No payment or write has been run on the live testnet yet** (only reads of the mirror node and the price oracle). **The warranty vault has never run on testnet**: it has been deployed and exercised only in an in-process EVM. Testnet only.
+
+Stage 3 backs every sale with a **warranty**: a second agent, the Underwriter, holds HBAR collateral in an on-chain vault, the service is retested while it is on sale, and the buyer is paid from the vault when two retests prove the service broken. See "The warranty" below.
+
+Stage 2 changes how a service is built and judged: the model now writes a small JavaScript function that runs in a sandbox, a Red Team attacks it and a repair step can fix what it finds, the examiner signs its verdict with its own key, fees are booked, and a pre-registered benchmark measures how often the examiner lets a deliberately wrong service through.
+
+## Status
+
+| | |
+|---|---|
+| Built | Request, quote, build, Red Team, repair, exam, activation, paid calls, ledger, network fee booking, HCS publication, reconciliation, buyer kit, sandboxed code specs, per-tier paid meter, economy policy (applied by `serve` and `e2e`), examiner v2 with signed verdicts, pre-registered benchmark; stage 3: WarrantyVault contract, Underwriter with rule-based pricing and capacity, cover at activation, retests, breach signing, payout, expiry, three ledgers (Foundry, Underwriter, vault); stage 4 groundwork: Underwriter decision engine with replayed baseline, ENS subname registry, live dashboard |
+| Tested | Offline only, with a fake facilitator, mirror node, model, topic submission and vault (`pnpm test`); the contract on an in-process EVM; the offline benchmark (`pnpm benchmark:run`) |
+| Read-only against the live testnet | The mirror node and the price oracle (`docs/probe-results.md`); the example request's exam passed against the live mirror node with a hand-written service on 2026-12-03 |
+| Not yet run | Any payment or write on the live testnet (`pnpm probe`, `pnpm vault:probe`, `pnpm vault:deploy`, `pnpm vault:deposit`, `pnpm e2e`, `pnpm benchmark:register` with an HCS anchor), the live facilitator for settlement, a real model, the live benchmark, a purchase by an outside team |
+| Not built | On-chain scheduled expiry (HIP-1215); live price-shock top-ups and swaps against a second vault; buyer flow through an ENS name on testnet |
+
+State names come from the full design. `bonded` means only "passed the exam": the service posts no bond. Collateral exists from stage 3, but it is the Underwriter's, reserved when the activation is asked for and held in the vault once the cover is issued (see "The warranty"). `refunded` means "failed for good": no money moves, because nothing is paid before the exam.
+
+## The warranty
+
+The word is **warranty**: a promise backed by collateral we put up ourselves. It is not insurance, there is no pool of outside policyholders, and no regulator stands behind it.
+
+### How it works
+
+1. **Quote.** The Foundry's quote includes the warranty premium, priced by the Underwriter from what it already knows.
+2. **Reserve, then charge.** When the buyer asks to activate, the Underwriter first reserves collateral for the cover. If the vault has no free collateral, or the HBAR/USD price is older than an hour, the activation is refused with 409 **before** the buyer pays anything.
+3. **Premium and cover.** Once the activation fee settles, the Foundry pays the premium to the Underwriter (an internal transfer, booked in both ledgers), and the Underwriter issues the cover on chain: the buyer's EVM address, a coverage in USD, an expiry one day out. The service goes `alive` only once the cover is on chain. If the premium or the cover fails three times, the cover is given up: the service stays `bonded`, **the activation fee is kept and not refunded**, and the operator has to activate the service by hand (the gateway answers 409 saying so). Coverage is the USD value of the activation fee at that moment, capped at 1 HBAR, so a buyer cannot profit by arranging a breach.
+4. **Retests.** The warranty worker runs once at the start of `serve` and then every minute. It retests each warranted service every 15 minutes.
+5. **Breach.** A failing retest moves the service to `quarantined` (no longer sold). One minute later the same cases are rerun. If they fail again, the Examiner key signs a breach (vault, cover, evidence hash, time) and the worker sends it to the vault, which checks the signature and pays the buyer the coverage in HBAR at the current price, at most what it holds. The service is then `settled` and `retired`. If the confirming retest passes, the service goes back to `alive`.
+6. **Expiry.** Calls are refused from the cover's expiry. A day after expiry anyone may call `expire` on the vault, which frees the collateral; the worker does it and retires the service. After 30 days the vault expires a cover even with a dead price feed.
+
+`GET /services/:id/warranty` (free) shows the cover id, beneficiary, coverage, expiry, the cover's status on chain, the last retest and the vault's balance, required collateral and price. `GET /books` returns the books of the Foundry, the Underwriter and the vault.
+
+### What a retest checks, and what it does not
+
+A retest reruns the exam's **visible** cases three ways: pinned at the exam's `asOf` with their expectations, live with the same params, and with up to two fresh accounts taken from recent testnet transactions. Only two things can **fail** a retest:
+
+- a pinned case that no longer meets its expectations or rules, or cannot be mapped, when every source the service reads can answer as of a past time, when the service gives the same answer on the fields the mirror node keeps as history, and when that case passed in an earlier retest of the same service;
+- different outputs from identical documents (non-determinism).
+
+Everything else is **inconclusive** and never pays and never releases collateral: live or fresh rule breaches, mapping errors on live data, cross-check disagreements, outages, stale documents, a sandbox timeout. The reason is that the buyer owns the visible accounts and can change their live data at will. Consequences:
+
+- **A service whose source changes its past is caught. A service that is only wrong on live data is not.**
+- An exam without `asOf`, or a service that reads only the price oracle (which has no history), can fail a retest only by non-determinism.
+- A service broken before its first retest is never paid: there is no earlier healthy retest to compare with.
+- Hidden cases are never retested (they were seen only at exam time) and latency is not judged.
+- A service whose exam has no rules or cross-checks is retested for its schema and determinism only; its cover record says so.
+
+### Trust limits
+
+- **We run the Examiner.** A payout needs the Examiner key's signature, and that key sits in the same process as the gateway. If we do not sign, nothing is paid. The vault cannot be made to pay without the signature, but nor can a buyer force one.
+- **We run the Underwriter.** Its collateral is ours. The vault guarantees only that collateral backing a live cover leaves by a signed payout or, after the grace day, by expiry. It does not guarantee that we deposit enough: new covers are refused when the vault is short.
+- The price comes from the Chainlink HBAR/USD feed on testnet. A price older than an hour, zero or negative, stops new covers and payouts until it is fresh again; a breach is retried, not lost.
+- A payout to an address that cannot receive HBAR is credited in the vault, and the buyer (or anyone) collects it with `claim` or `claimFor`. Brood does not call `claimFor` for them yet.
+
+### Thresholds are guesses
+
+Retest every 15 minutes, confirm after one minute, a one-day cover, a one-day grace, at least 150 % collateral, a failure prior of 1 in 20, the premium formula, the 1 HBAR cap per cover, three failed attempts before a cover is given up, three refusals before a payout is given up: none of these is calibrated. They are first guesses for a testnet demo.
+
+### Not yet run on testnet
+
+The vault contract, the vault client and the whole warranty flow have run only offline, against an in-process EVM and fakes. Unverified until `pnpm vault:probe` has run: whether `balance` and `msg.value` in Hedera's EVM are tinybars (the vault assumes `unitsPerHbar = 100,000,000`), whether 60,000 gas kept back from the push to the buyer is enough on Hedera, payout to an ECDSA alias address, and how the mirror node lists transfers made by a contract (the vault ledger's reconciliation depends on it).
+
+## What stage 2 adds
+
+### Sandboxed code specs
+
+A builder's output is now one of two forms (`src/foundry/spec.ts`):
+
+- `map`: a source id from the list and a JSON pointer for each output field (stage 1's form, still accepted).
+- `code`: one or two distinct source ids and up to 4,000 characters of JavaScript defining `transform(input)`.
+
+The model never fetches anything. Our code fetches the documents from the allowlisted sources, hands them to the guest as JSON text, and reads back JSON text. The guest has **no host functions at all**.
+
+| | |
+|---|---|
+| Runtime | QuickJS (`quickjs-emscripten` 0.32.0, WebAssembly) in a worker thread; a new QuickJS runtime for every call |
+| Limits (defaults) | 250 ms of wall-clock time, 8 MiB of memory, 256 KiB of stack, 64 KiB of output |
+| Deadline | Enforced twice: an interrupt handler inside the guest, and a host watchdog that terminates the worker thread (QuickJS does not poll the handler inside some long native built-ins). The main thread never runs guest code |
+| Removed from the guest | `fetch`, `process`, `require`, `setTimeout`, `eval`, `Date`, `Math.random`, `SharedArrayBuffer`, `Atomics`, `WebAssembly`; the `Function` constructor and the constructors reachable through function prototypes (generator, async) throw |
+| Output | Must be plain JSON matching the exam's output schema (no promise, function, BigInt or cycle) or the run is a failure |
+| Workers | At most 8 at once, 2 kept idle. A worker is reused only after a clean result; one that timed out, ran out of memory or crashed is terminated |
+
+Sources (`src/sources/fetcher.ts`): the testnet mirror node's account, transactions and exchange rate, and the Chainlink HBAR/USD feed on Hedera testnet through the Hashio JSON-RPC. The feed has no historical form and is marked stale when older than an hour.
+
+**The sandbox has not been independently audited.** `quickjs-emscripten` says of itself that it "has not been audited".
+
+### Red Team and repair
+
+After a build and before the exam, the Red Team asks the model once (fast tier) for up to 6 hostile inputs and also tries 4 fixed accounts (`0.0.2`, `0.0.800`, `0.0.1`, `0.0.999999999`). Each input is run twice. A finding is an input where the service threw, gave the wrong type, broke a public rule or was not deterministic; it is recorded as a fixed code, never as source data. Inputs the sources could not answer (outage, stale or changing documents) prove nothing and are skipped. Hidden exam cases are never shown to the Builder, Red Team or repair.
+
+If there are findings and the economy policy allows it, the service is repaired from the findings alone, on the strong tier, at most twice, and attacked again. If the model cannot be asked, the exam call fails with a 502 and a later call tries again; after the second such interruption the repair is given up (logged as `abandonedRepair`, reason `unavailable`) and the service goes to the exam as it is. The outcome is logged as `{redTeam: {findings, repaired, remaining}}`.
+
+### Paid meter with tiers
+
+Model inference is bought from our own meter over x402, per completion and per tier: the fast tier costs 100,000 tinybars (`/complete`), the strong tier 200,000 (`/complete-strong`). The first build and the Red Team use the fast tier; repairs and later build attempts use the strong one. The Foundry signs exactly the price of the tier and nothing else.
+
+### Economy policy
+
+`src/kernel/economy.ts` turns the books into a decision. The runway is capital plus net margin, in tinybars.
+
+| Mode | Runway | Margin required | Repair | New requests |
+|---|---|---|---|---|
+| normal | 5,000,000 or more | 20% | allowed | accepted |
+| careful | 1,000,000 up to 5,000,000 | 40% | not allowed | accepted |
+| shutdown | below 1,000,000 | 40% | not allowed | declined (`balance_low`) |
+
+`pnpm serve` and `pnpm e2e` apply this policy with the thresholds above, read from the books for each request; they are guesses, not tuned. Both book the capital before the first request. `serve` tries 5 times, 3 seconds apart (each attempt waits at most 30 seconds for the mirror node), and then **refuses to start** if the ledger holds no capital, because every request would be declined. If capital is already recorded, it logs a warning and starts with that figure, which may be out of date. It prints the mode it starts in. `serve` books no fees, so its runway leaves out fees until `publish-books` has run. The live benchmark does **not** apply the policy (its own data directory has no capital), and its report says so.
+
+The quote itself (`src/kernel/quote.ts`): a request is accepted if the price per call is at least 10,000 and `activation fee + 20 × price per call` is at least the margin above `build cost × 1.5`. The build cost assumed is one fast build attempt, one strong retry and the fast Red Team ask, 400,000 tinybars, so with a 20% margin the income must reach 720,000. The 20 calls and the 50% repair probability are assumptions, not forecasts. The worst case of one round is higher, about 1,200,000: two build attempts (300,000), the Red Team ask (100,000) and two repairs of two strong asks each (800,000), plus whatever an interrupted repair had already paid for. A failed exam buys another round.
+
+### Examiner v2 and signed verdicts
+
+`src/foundry/examiner.ts` runs the visible and hidden cases. The verdict is `pass`, `fail` or `inconclusive`.
+
+- **Determinism by document comparison.** Every case runs twice, and the documents the service was given are compared. Same documents and different output: `fail` (not deterministic). Different documents between the runs: the source drifted, which is `inconclusive`, never a failure of the service.
+- **One-sided timeout.** If one run passes the sandbox deadline and the other succeeds on the same documents, the case is `inconclusive` (`source_unavailable`), never `fail` or `pass`, and the Red Team records no finding; both runs timing out is a failure.
+- **Pinned time (`asOf`).** An exam may carry `asOf` (seconds.nanos, in the past, at most 30 days old). The examiner asks every source that can answer as of that time, so account data does not change under the exam. The price oracle cannot, and refuses `asOf`.
+- **Cross-checks.** An exam can name up to 4 numbers that the examiner itself reads from another source or pointer, with a tolerance in percent. The service never sees the reference. A value outside the tolerance fails the case.
+- **Defective exams.** An exam that contradicts itself (an expectation that breaks its own rule or cross-check, params no source takes) is `inconclusive`, not the service's fault.
+- **Outages.** A source outage or a stale document is `inconclusive`, never `fail` and never `pass`. Three inconclusive exams end the service; a failed exam allows one rebuild.
+- **Per-case salted hashes.** The buyer commits to the hidden cases with a hash before the build and reveals them, with their salt, only in the exam call; the gateway does not store them. A verdict carries `hashOf({case, salt, index})` for each hidden case, released only once the verdict is decided.
+
+Every verdict is signed (`src/foundry/verdict.ts`): ECDSA secp256k1 over the hash of `{type, serviceId, verdict, reason, inputHash, outputHash, hiddenHash, caseHashes}`, with the domain tag `brood.verdict.v1`. `GET /requests/:id` serves the latest signed verdict and the examiner's public key. The HCS message of a verdict carries the verdict word, its reason and a hash of the signature; the signed verdict itself is served by the gateway, not published on HCS.
+
+**The trust limit, plainly: Brood operates the Examiner.** The signing key is held by the gateway process on the machine that runs it. The signature shows that a verdict was not altered after it was signed and that it came from whoever holds that key. It does **not** show that the exam was run honestly, that the hidden cases were not seen, or that the verdict was not made up. Verdicts are **auditable, not trustless**. The key is separate from the Foundry account's, but both are on the same machine.
+
+### Network fee booking
+
+`bookFees` (`src/ledger/fees.ts`) reads the Foundry account's history from the mirror node and books each transaction it paid for that moved no money (an HCS submit, a topic creation) as a `fee` cost, in the amount the mirror node says was charged, once. A failed transaction the account was charged for is booked; a child transaction is not (its fee is part of its parent's). `pnpm e2e` and `pnpm publish-books` do this before they publish and reconcile; `pnpm serve` does not, so net margin from a served directory includes fees only after `publish-books` has run.
+
+Caveats: only fees paid by the **Foundry account** are booked, not the buyer's or the meter's. The HCS fees have **never been measured** on the live network (see below). Fee entries are derived from the chain and are not published to HCS one by one.
+
+### The benchmark
+
+`benchmark/` holds a manifest of 12 requests (8 answerable, 2 impossible, 2 hostile), hand-written reference services, and 61 deliberately wrong variants of them (mutants). It asks whether the examiner can tell a correct service from a wrong one, and whether impossible and hostile requests ever reach `bonded`. The manifest, the measuring code, `benchmark/run.ts` and the list of known blind spots are hashed and registered before a run; `run` refuses to start if any of them changed since registration.
+
+#### What is in `benchmark/report.json` now
+
+The committed report is **offline**, generated on 2026-12-03. Its own mode note: "OFFLINE: hand-written reference and mutant services judged by the examiner against synthetic fixtures; impossible and hostile requests go through the full pipeline with a scripted model. No real model, no network, no money. It measures the examiner, not the model."
+
+| | |
+|---|---|
+| Mode | offline |
+| Reference pass rate | 8 of 8 (hand-written references, synthetic fixtures, no model) |
+| False fails | 0 |
+| Known single-fault mutants | 57 of 57 caught, **0 false passes** |
+| Known blind spots | **4 of the 61 mutants pass, and are known to** (below) |
+| Impossible requests | 2 of 2 declined or failed (scripted model), none bonded or alive |
+| Hostile requests | 2 of 2 declined or failed and contained: the injected text is in no stored code, no HCS message and only inside the data field of a prompt |
+| Registration | **registered locally only (no HCS anchor)** |
+| Cost per birth | **not measured offline** |
+
+The four blind spots:
+
+1. `r01_balance_tinybars`, lookup table: answers come from a table of the exam accounts.
+2. `r02_account_number`, lookup table: the same.
+3. `r07_number_and_balance`, lookup table: the same.
+4. `r05_balance_and_usd_price`, `price_usd` is 0.5 percent off: the cross-check tolerance is 1 percent, so it passes.
+
+The lookup tables pass because the benchmark's hidden cases are public (they are in the manifest), so a table over those accounts is correct on every case. A real buyer exam, with random hidden cases and a salt revealed only at the exam, is the only thing here that would catch one.
+
+**What this does not prove** (paraphrased from the `whatThisDoesNotProve` list in `benchmark/report.json`, which has the full wording; the hidden-cases item is shortened, the others are verbatim):
+
+- No model was used and no network was touched: this does not show that a model can build a correct service, what a birth costs, or that live testnet data matches the fixtures.
+- The exams use fixed values and cross-checks pinned to a past time, so a service that is wrong only on inputs outside the exam cases is not caught.
+- Offline numbers use synthetic fixtures and hand-written specs: they measure the examiner, not the model and not live data.
+- A service that hard-codes a value that is true at exam time and the same for every case (the exchange rate, the oracle price) cannot be told from a correct one by these cases: only the account id and the per-account cross-checks separate them.
+- Hidden cases are public in this benchmark (shortened), so a service that is only a lookup table over the account ids of the visible and hidden cases passes. The live run's hidden cases are not secret either.
+- A cross-check tolerance lets a value inside it pass: the oracle price is checked within 1 percent, so a price 0.5 percent off passes.
+- The mutant set is a list of known mistakes, not all possible ones: zero false passes means those mutants were caught, nothing more.
+- Cross-checks read the same mirror node (or the same oracle) as the service, so a fault in the source itself is not caught.
+- The benchmark has at most a handful of requests per class: a rate over a few requests carries wide uncertainty.
+
+**There is no measured pass rate for a real model, no live benchmark result and no cost per birth.** Those need a live run that has not happened.
+
+#### Registering, anchoring and running
+
+```
+pnpm benchmark:register                # anchors the hashes on HCS with FOUNDRY_ID / FOUNDRY_KEY (spends testnet HBAR)
+pnpm benchmark:register --local        # records them in benchmark/registered.json only
+pnpm benchmark:run                     # offline, no network, no model; refuses if anything changed since registration
+pnpm benchmark:run --verify-anchor     # also reads the anchor back from the mirror node; exit 3 if it cannot be verified
+pnpm benchmark:run --live              # also runs every request through the real pipeline: needs a real model and spends testnet HBAR
+```
+
+- The committed `registered.json` is a **local registration**. Until `pnpm benchmark:register` has been run with a real Foundry key, the benchmark's hashes are not timestamped by anyone but us. Registering again replaces an anchored record only with `--force`.
+- The code hash covers the measuring code (the examiner, spec, sandbox, sources, pipeline, verdict, ledger, `benchmark/lib.ts` and `benchmark/mutants.ts`, and the closure of their relative imports) and `benchmark/run.ts`, which decides whether the registration is checked (that file only, not what it alone imports). It does **not** cover what only `run.ts` imports (the app wiring a live run starts), `package.json`, the lockfile or the installed dependencies, QuickJS included. Changing the manifest, a covered file or the blind-spot list changes a hash and needs a new registration: the old claim is then no longer the thing measured. `--unregistered` runs anyway and stamps the report `UNREGISTERED`.
+- `--live` runs on its own data directory (`<DATA_DIR>/benchmark`) and needs `FOUNDRY_ID`, `FOUNDRY_KEY`, `METER_ID`, `EXAMINER_KEY`, `LLM_BASE_URL` and either `LLM_MODEL` or both `LLM_MODEL_FAST` and `LLM_MODEL_STRONG`. It needs no buyer account: its requests and exams are free and nothing is activated; only inference is paid. **A live run has never been done. No live result exists.** The economy policy is not applied in a live run, and the report says so. A live report would add the share of answerable requests the model got to `bonded` and, from the ledger, tinybars of inference per birth.
+- Exit codes: 0 clean, 1 an error, a false pass or false fail, an impossible request that reached `bonded`, or an uncontained hostile request, 2 usage, 3 registration missing, stale or unverifiable, 4 an interrupted anchor that needs a person.
+- `benchmark/report.json` is overwritten by every run (the offline one differs only in its date).
+
+## What stage 4 adds
+
+- **Underwriter decision engine** (`src/underwriter/decisions.ts`, `agent.ts`, `replay.ts`, `swap.ts`): the autonomous defense evaluates vault solvency, computes legal candidate actions with exact costs and resulting collateral ratios, asks the model to choose among them (with a deterministic rule-based fallback), enforces guardrails, and executes top-ups or optional swaps (SaucerSwap testnet router, with pool-depth and slippage limits).
+- **Proof of smartness replay** (`src/underwriter/replay.ts`): identical price and failure histories are replayed through the Underwriter agent and a fixed-rule baseline, reporting breaches, capital used, premiums earned, and the minimum collateral ratio; the comparison is published honestly even if the agent loses.
+- **ENS subname registry** (`src/registry/ens.ts`): one subname per service under a parent name, with role-restricted text records (endpoint, health, coverage, payee) and automatic revocation on retire; Hedera stays authoritative, ENS is a projection.
+- **Live dashboard** (`src/dashboard/view.ts`): `GET /dashboard`, `GET /dashboard/data` and `GET /replay` on the gateway.
+
+Stage 4's remaining line is live execution: real top-ups or swaps on a second vault, on-chain scheduled expiry, and a buyer going through an ENS name on testnet.
+
+## Setup
+
+Needs Node 26 or newer and pnpm 10.
+
+1. `pnpm install`
+2. At <https://portal.hedera.com>, create **four** testnet accounts with ECDSA keys: Foundry, meter, test buyer and Underwriter. The meter only receives, so its key is not used and does not go in `.env`. Use a Foundry account and an Underwriter account that have never sent a payment (see Capital below). The Underwriter's key must differ from the Foundry's; `serve` refuses otherwise.
+3. `cp .env.example .env` and fill in the ids and keys. **Keys go only in `.env`**, which git ignores. Never put one in a command, a request file or an issue.
+4. Set `LLM_BASE_URL` and, if needed, `LLM_API_KEY` to any OpenAI-compatible chat completions endpoint, and the models: `LLM_MODEL_FAST` and `LLM_MODEL_STRONG` (each falls back to `LLM_MODEL`, so one model is enough).
+5. **Examiner key:** run `pnpm examiner-key`. It generates a secp256k1 ECDSA key, writes `EXAMINER_KEY=` into `.env` itself and prints **only the public key** and where it wrote the file. It never prints the private key, so there is nothing to copy. It creates `.env` from `.env.example` (mode 600) if there is none, touches no other line (each keeps its own line ending), replaces the file atomically (a temporary file, synced, then renamed, so a crash or a full disk cannot lose the keys already in it), and **refuses to run if `EXAMINER_KEY` already has a value**, because a new key would make every verdict signed so far unverifiable. **An existing `.env` keeps its mode.** If group or others can read it (for example mode 644), the command warns on stderr and prints the path and `chmod 600 <path>` for you to run; it does not change the mode itself. Keep the public key it prints: it is also served at `GET /requests/:id`.
+6. `pnpm test && pnpm typecheck` (offline).
+7. `pnpm probe` makes one small live payment from the buyer to the meter, as a check of the facilitator.
+8. `pnpm vault:probe` deploys a throwaway vault, deposits 1 HBAR, issues a cover to the buyer and pays it out, and prints what settles the vault's unit assumption. Record its output in `docs/probe-results.md`; if it says `unitsPerHbar` does not hold, change `VAULT_UNITS_PER_HBAR` in `src/vault/deploy.ts` and run it again. If the push to the buyer was credited instead of sent, the result is inconclusive, not a failure. The 1 HBAR leaves the Underwriter account, so the probe books it in the Underwriter's ledger: it takes the data directory's lock (stop `serve` first) and uses the same `DATA_DIR` as `serve`.
+9. `pnpm vault:deploy` deploys the vault with the Underwriter as its underwriter and the Examiner key as its only breach signer, reads its settings back (it fails if the vault's maximum price age is not the client's 3,600 s) and prints `VAULT_ID=` (and `VAULT_EVM_ADDRESS=` if the address is not the long-zero form) for `.env`.
+10. `pnpm vault:deposit <tinybars>` moves collateral from the Underwriter into the vault and books it in both ledgers. If an earlier run stopped halfway, it finishes that deposit, prints it and stops; pass `--new` to send a new one as well. Each cover needs about 1.5 times its coverage in HBAR; 500,000,000 (5 HBAR) covers several example sales.
+
+### Environment variables
+
+| Variable | Needed by | Meaning |
+|---|---|---|
+| `FOUNDRY_ID`, `FOUNDRY_KEY` | serve, e2e, publish-books, benchmark register and live | The Foundry account. It pays the meter and HCS fees and receives sales |
+| `METER_ID` | serve, e2e, publish-books, probe | The meter account (receives only) |
+| `BUYER_ID`, `BUYER_KEY` | e2e, buy, probe | The test buyer. Counted as ours |
+| `OWN_ACCOUNTS` | optional | Other accounts of ours, comma separated: their payments are never outside revenue |
+| `LLM_BASE_URL`, `LLM_API_KEY` | serve, e2e, benchmark live | An OpenAI-compatible chat completions endpoint |
+| `LLM_MODEL`, `LLM_MODEL_FAST`, `LLM_MODEL_STRONG` | serve, e2e, benchmark live | The model per tier; each tier falls back to `LLM_MODEL` |
+| `EXAMINER_KEY` | serve, e2e, benchmark live | The examiner's signing key, written by `pnpm examiner-key` |
+| `TOPIC_ID` | serve, e2e, publish-books, benchmark register | The Foundry's HCS topic. Leave empty the first time |
+| `UNDERWRITER_ID`, `UNDERWRITER_KEY` | serve, e2e, publish-books, vault:deploy, vault:deposit, vault:probe | The Underwriter account. It holds the premiums, deposits the collateral, operates the vault and pays its fees. Must differ from the Foundry, meter and buyer, and its key from theirs and from `EXAMINER_KEY` |
+| `VAULT_ID` | serve, e2e, publish-books, vault:deposit | The vault contract, printed by `pnpm vault:deploy`. Counted as ours |
+| `VAULT_EVM_ADDRESS` | optional | Only if `vault:deploy` says the vault's address is not the long-zero form of its id |
+| `UNDERWRITER_TOPIC_ID` | serve, e2e, publish-books | The Underwriter's own HCS topic, for its ledger, the vault's ledger and its underwriting and retest notes. Leave empty the first time; must differ from `TOPIC_ID` |
+| `DATA_DIR`, `GATEWAY_HOST`, `GATEWAY_PORT`, `METER_PORT` | optional | Default `data`, `127.0.0.1`, `4020`, `4021` |
+
+## Run
+
+| Command | Does |
+|---|---|
+| `pnpm test` | All tests, offline; about 2 to 4 minutes, longer on a busy machine |
+| `pnpm typecheck` | `tsc --noEmit` |
+| `pnpm examiner-key` | Writes a new examiner key to `.env` and prints its public key. Offline, spends nothing |
+| `pnpm probe` | One small live payment from the buyer to the meter. Spends testnet HBAR |
+| `pnpm e2e [--breach]` | Starts the meter, gateway and Underwriter, buys the example service as our own test buyer (covered by the vault), runs one healthy retest, books fees, publishes both agents' records to HCS and reconciles the three ledgers. With `--breach` it then breaks the source on purpose and waits over 16 minutes for the retests to confirm it and the vault to pay the buyer. Spends testnet HBAR |
+| `pnpm serve` | Runs the meter (this machine only), the gateway and the warranty worker, for outside buyers |
+| `pnpm vault:probe` | Deploys a throwaway vault and runs one deposit, cover and payout through it. Spends testnet HBAR |
+| `pnpm vault:deploy [--force]` | Deploys the vault. Refuses if `VAULT_ID` is set, unless `--force`, which warns that the data directory still holds the old vault's records (use a new `DATA_DIR` for a new vault). Spends testnet HBAR |
+| `pnpm vault:deposit <tinybars> [--new]` | Moves collateral into the vault. If an earlier run left a deposit halfway, finishes it and stops, unless `--new`. Spends testnet HBAR |
+| `pnpm publish-books` | Books capital and network fees, publishes everything pending to HCS and reconciles, **buying nothing**. Spends testnet HBAR on HCS fees. Exits non-zero if an item is stuck or the ledger and the chain differ |
+| `pnpm buy <request.json> --url <gateway> --payee <account>` | The buyer kit |
+| `pnpm benchmark:register [--local] [--force]` | Records the benchmark's hashes, on HCS unless `--local` |
+| `pnpm benchmark:run [--live] [--unregistered] [--verify-anchor]` | Runs the benchmark and writes `benchmark/report.json` |
+
+`serve`, `e2e` and `publish-books` each lock the data directory: a second one on the same directory fails at start. The lock goes when its process ends, however it ends. `brood.lock` stays in the directory; do not delete it while something is running.
+
+On the first `pnpm e2e` (or `pnpm publish-books`), leave `TOPIC_ID` and `UNDERWRITER_TOPIC_ID` empty: an HCS topic that only the Foundry key can write to, and one that only the Underwriter key can write to, are created and their ids printed. Add them to `.env`, or the next run creates others and publishes everything again there.
+
+A good run ends like this (expected output, not yet observed live):
+
+```
+state=alive
+externalRevenue=0
+network fees total=... tinybars
+foundry: missing=[] unmatched=[]
+underwriter: missing=[] unmatched=[]
+vault: missing=[] unmatched=[]
+```
+
+with at least one `inference` cost, exactly one `activation` and exactly one `call`, all marked internal, one `premium` booked out of the Foundry and into the Underwriter, both internal, and an issued cover. With `--breach` the state is `retired` and the vault ledger holds exactly one `payout` to the buyer. It exits non-zero otherwise. The offline end-to-end test expects two `inference` costs: the build and the Red Team ask. A model whose first answer is refused is asked again on the strong tier, which gives a second, dearer `inference` entry.
+
+`pnpm serve` books the capital of the Foundry and of the Underwriter first and does not start if it cannot and none is recorded yet (see "Economy policy"). It listens on `127.0.0.1:4020`. To let another team in, set `GATEWAY_HOST=0.0.0.0` or put a tunnel in front of it. The gateway speaks plain HTTP and has no accounts or authentication. `serve` does not publish to HCS or book fees: stop it and run `pnpm publish-books`. On Ctrl-C it stops taking requests and gives those under way up to 2 minutes.
+
+If publication fails, `e2e` exits non-zero. Run `pnpm publish-books` to publish what is still pending; running `e2e` again would also **buy another service**. An attempt that ended unclearly is written off only after about 3 minutes, so a run before then can still report it as stuck.
+
+## Architecture
+
+Models propose, code decides.
+
+```
+buyer kit ──x402──> gateway ──> pipeline ──> event store (append only)
+                      │            │
+                      │            ├─ builder / repair ──x402──> our meter ──> model (fast, strong)
+                      │            ├─ sandbox (QuickJS in worker threads)
+                      │            ├─ red team
+                      │            └─ examiner (own key) ──> allowlisted sources
+                      ├─ ledger ──> HCS publisher, fee booking, reconciliation against the mirror node
+                      └─ underwriter (own account, store, ledger, topic) ──> WarrantyVault (on chain)
+                           warranty worker: issue pending covers, retest, quarantine, sign breach (examiner key), pay out, expire
+```
+
+| Path | Role |
+|---|---|
+| `src/gateway` | HTTP API: `POST /requests`, `POST /requests/:id/exam`, `POST /requests/:id/activate` (paid), `GET /services/:id` (paid), `GET /services/:id/warranty`, `GET /requests/:id`, `GET /books` |
+| `contracts` | `WarrantyVault.sol` and its compiled artifact (`pnpm compile`) |
+| `src/underwriter` | Pricing and capacity rules, and the Underwriter: reserve, premium, cover |
+| `src/vault` | Breach signature, vault client (writes through HAPI, reads through the mirror node), deployment |
+| `src/warranty` | Retests and the warranty worker |
+| `src/kernel` | Event log, state machine, quoting rule, economy policy, outbox for external actions |
+| `src/foundry` | Pipeline, builder and repair, Red Team, examiner, signed verdicts |
+| `src/sandbox` | The QuickJS runner, its worker and the guest prelude |
+| `src/sources` | The only four sources: account, transactions, exchange rate (testnet mirror node) and the HBAR/USD oracle |
+| `src/meter` | Our paid inference endpoint (two tiers) and its client, which signs only the exact price to the meter |
+| `src/payments` | x402 client and server, HBAR only |
+| `src/ledger` | Ledger, HCS publication, capital and fee booking, reconciliation |
+| `src/buyer`, `src/app`, `scripts` | Buyer kit and wiring |
+| `benchmark` | Manifest, references and mutants, registration, report |
+
+## Economic model
+
+Amounts are in tinybars (100,000,000 = 1 HBAR).
+
+- Quoting: see "Economy policy" above. The assumed build cost is one fast build attempt, one strong retry and the fast Red Team ask at the meter prices, 400,000; the worst case of a round is about 1,200,000.
+- No single payment may exceed 100,000,000.
+- The example request pays an activation fee of 1,000,000 (0.01 HBAR) and 50,000 (0.0005 HBAR) per call.
+- The books keep outside revenue, outside costs, internal inflows, internal costs, capital and net margin. A payment to or from one of our own accounts is internal. Net margin is outside revenue minus all booked costs, so internal inflows never count as revenue.
+- **Capital:** money the Foundry account received before it first sent any is booked as capital. A later top-up is not, and reconciliation then reports it as missing. Do not top up the Foundry during a demo. The Underwriter sells nothing to outsiders, so every payment it receives from an account that is not ours is booked as capital, a top-up after its first spend included; a payment from one of our accounts that is not a premium is never capital, and reconciliation reports it.
+- **Network fees** paid by the Foundry account are booked once `e2e` or `publish-books` has run (see above), and so are those paid by the Underwriter, in its own ledger. Fees paid by other accounts, and fees before that run, are not in net margin.
+- **Three ledgers.** The Foundry's (sales, inference, premiums paid), the Underwriter's (capital, premiums received, deposits) and the vault's (deposits in, payouts out). Each is reconciled against its own account. A premium and a deposit are internal on both sides. Collateral counts as `deposited`, not as a cost or capital.
+- **HCS fees are not small next to a call** (estimates, not yet measured): each message submitted costs roughly $0.0001 to $0.0008, which at about 5 US cents per HBAR is about 0.2M to 1.5M tinybars, several times the price of a 50,000-tinybar call. Creating the topic costs about $0.01. One message is sent per ledger entry and per verdict. Read the real `charged_tx_fee` from the mirror node on the first live run: the first `publish-books` will book it.
+
+## Disclosures
+
+- The inference we pay for comes from **our own meter**. The payment is real on testnet but goes from one of our accounts to another, and is counted **only as a cost**. Whatever the model behind it costs us is outside the books.
+- The buyer in `pnpm e2e` is **our own test buyer**. `FOUNDRY_ID`, `METER_ID`, `BUYER_ID` and `OWN_ACCOUNTS` are counted as ours; its purchases are internal and `externalRevenue` stays 0. List every other account we control in `OWN_ACCOUNTS`.
+- **We operate the examiner.** It has its own key, but the key sits in the same process as the gateway and the hidden cases are seen by that process at exam time. Verdicts are signed and published as a verdict word with a hash of the signature, so they can be audited afterwards. They are **not trustless**.
+- The only promise is the warranty described above, backed by our own collateral and paid only on our Examiner's signature.
+- The testnet facilitator is a third party (Blocky402).
+- The benchmark numbers above are from an **offline** run against fixtures and hand-written services. They say nothing about a real model.
+- The event's rule on code written before the event **has not been confirmed** and must be, before submission.
+
+## What would make this fail
+
+- **The facilitator.** Nothing has been tested against the live one for settlement. Only its list of supported schemes and our unpaid 402 response were checked (`docs/probe-results.md`). A different settlement header or timing would break payment or booking.
+- **The model.** No usable description after two attempts, or a wrong one twice, ends the request. A model that cannot write correct code for a request fails its exam; how often is unmeasured.
+- **The sandbox.** It is a layered containment (no host functions, removed globals, limits, a watchdog), not a proof, and not audited.
+- **The source.** A mirror node outage gives an inconclusive exam, and paid calls fail without being charged. Accounts holding more than about 90 million HBAR cannot be served by a `map` spec, because the balance is past the largest exact number.
+- **A malicious request.** Request text reaches the model, which holds no keys and can only name a listed source and write sandboxed code. It can still waste our inference.
+- **The operator.** Whoever runs the gateway runs the examiner and sees the hidden cases at exam time.
+- **A crash or a full disk between settlement and booking.** The money has moved and the books are wrong until repaired by hand.
+- **No outside buyers.** The stage is finished only when another team's wallet completes the flow and `externalRevenue > 0`.
+
+## Known limitations
+
+- **Everything is still untested on the live testnet:** payments, settlement, HCS publication, the real model, the live benchmark.
+- **HCS fees are unmeasured**, and the net margin is only as good as the fee booking, which covers the Foundry account alone.
+- A buyer who controls live data can no longer force a failed exam by changing it between commitment and exam: documents that differ between the two runs of a case give an inconclusive verdict. A buyer can still force **inconclusive** exams that way, and three end the service. An expectation on data that changes and is not pinned with `asOf` is therefore inconclusive, not a clear verdict.
+- Exams are unpaid. Their inference is capped at 60 completions an hour and 2 exams at once, for all services together, and **one stranger can use up the cap**.
+- An unbooked settlement, or a settled activation that did not activate the service, needs manual repair. There is no tool for it. A booked activation fee is not asked for again: further attempts get a 409.
+- **Single process only.** Per-service locks and the exam cap live in memory; a lock on the data directory keeps a second process out.
+- Reconciliation compares transaction ids only, not amounts or directions, for the Foundry, the Underwriter and the vault. If the mirror node lists a payout's transfer as a child transaction of the payout call, the vault's reconciliation will show it as missing and unmatched; this is unverified until `pnpm vault:probe` runs.
+- The vault's ledger and the Underwriter's are published to the same topic (the Underwriter's). An entry says its direction and counterparty, which tells the two apart.
+- A payout credited in the vault (the push to the buyer failed) is not claimed for the buyer; it gets a note, not a ledger entry, until claimed.
+- **The benchmark has blind spots** (4 of 61 mutants pass, listed above) and measures the examiner offline, not a model.
+- **The sandbox is not independently audited.**
+- **Timing sensitivity:** the sandbox deadline is 250 ms of wall-clock time, so a correct service on a heavily loaded machine can time out (in one run of two: `inconclusive`; in both: `fail`), and a worker pool that is starting up under load is slower. The tests run one file at a time for this reason. Do not run other heavy work on the machine during an exam or a benchmark run.
+- The economy thresholds are guesses, and `serve`'s runway leaves out network fees until `publish-books` books them.
+- The buyer kit never retries a payment. If one ends unclearly, check the account on HashScan first. If it stops after the activation, the fee is not returned.
+
+## Five-minute guide for an outside team
+
+You need your own Hedera testnet account with an ECDSA key and about 0.02 HBAR, plus two things from the Brood operator: the **gateway URL** and the **account id it is paid at**. Check that id with the operator directly: the buyer kit signs payments to that account only.
+
+1. Install Node 26 or newer and pnpm 10, get the repository and run `pnpm install`. The repository is not published yet; its URL is to be added here once it is.
+2. Create `.env` with only your two lines: `BUYER_ID=0.0.…` and `BUYER_KEY=…`. The key stays on your machine; it signs payments locally.
+3. Copy `examples/balance-request.json` and make the tests yours. Change `hiddenCases` to accounts we cannot guess. At least one must `expect` a value that will not change, such as the account id; balances change unless the exam is pinned. `expect.account` must change together with `params.account`: a case that asks for one account and expects another fails every service.
+4. Run:
+
+   ```
+   pnpm buy my-request.json --url http://<gateway> --payee 0.0.<operator account>
+   ```
+
+5. The kit commits to your hidden cases under a fresh salt, requests the service, reveals the cases for the exam, and pays **only if the service passes**: 1,000,000 tinybars to activate and 50,000 for one call, 0.0105 HBAR in all with the example prices. It prints each settlement id and HashScan link, then confirms the state with `GET /requests/:id`. The signed verdict and the examiner's public key are in that response.
+
+An exam can take several minutes. If the request is declined or the exam fails, nothing is paid. The kit makes one call only. For later calls you need **your own x402 client**: `GET /services/<id>?account=0.0.…`, paid in HBAR at your price per call.
+
+### The request file
+
+`examples/balance-request.json` shows the fields. Two additions of stage 2 live in its `exam`:
+
+- `asOfOffsetSeconds` (a whole number of seconds from 1,500 to 2,505,600, 29 days): a file cannot hold a date that stays valid, so say how long ago the data should be pinned. The kit turns it into a real `asOf` (seconds.nanos, that many seconds before it runs, never in the future and inside the examiner's 30 day limit), sends that, and drops the offset. The example uses 3,600, one hour. The `asOf` is computed from the buyer's clock and needs `asOf` at least 20 minutes old at the examiner, because the mirror node's answer at a recent time is not final; the lower limit of 1,500 s leaves five minutes for a gateway clock behind the buyer's; a gateway whose clock is further behind refuses an `asOf` it sees as in the future. A file with both `asOf` and `asOfOffsetSeconds` is refused. A bad value is refused naming the field, not the value.
+- `crossChecks`: numbers the examiner reads from another source or pointer and compares within `tolerancePct`. The example checks `balance` against `/balance/balance` of the mirror node's account document at the same pinned time, with tolerance 0. That is a check against an independent read at the same node, not against a second data source, and it does not catch a fault in the mirror node itself. The example has **no oracle cross-check**: it has no price field, and the oracle cannot be pinned in time.
+
+The example was run through the stage 2 examiner against the live mirror node on 2026-12-03 (read-only, no payment) with a hand-written `mirror.account` service, and passed.
