@@ -2,7 +2,9 @@
 // `pnpm vault:deploy` and `pnpm vault:probe`; nothing here runs in serve.
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Client, ContractCreateFlow, ContractId, Hbar } from '@hiero-ledger/sdk';
+import {
+  Client, ContractCreateTransaction, ContractId, FileAppendTransaction, FileCreateTransaction, Hbar,
+} from '@hiero-ledger/sdk';
 import { Interface, type InterfaceAbi } from 'ethers';
 import { operatorKey } from '../ledger/hcs.ts';
 import { MAX_PRICE_AGE_S } from '../underwriter/agent.ts';
@@ -128,11 +130,27 @@ export async function deployVault(o: {
   const { key, redact } = operatorKey(o.operatorId, o.operatorKey);
   const client = Client.forTestnet({ scheduleNetworkUpdate: false }).setOperator(o.operatorId, key);
   try {
-    const response = await new ContractCreateFlow()
-      .setBytecode(ARTIFACT.bytecode.replace(/^0x/, ''))
+    const bytecode = ARTIFACT.bytecode.replace(/^0x/, '');
+    const fileTx = await new FileCreateTransaction()
+      .setKeys([key.publicKey])
+      .setContents(bytecode.slice(0, 4096))
+      .setMaxTransactionFee(new Hbar(20))
+      .execute(client);
+    const fileId = (await fileTx.getReceipt(client)).fileId;
+    if (fileId === null) throw new Error('the file create receipt names no file');
+    if (bytecode.length > 4096) {
+      const appendTx = await new FileAppendTransaction()
+        .setFileId(fileId)
+        .setContents(bytecode.slice(4096))
+        .setMaxTransactionFee(new Hbar(20))
+        .execute(client);
+      await appendTx.getReceipt(client);
+    }
+    const response = await new ContractCreateTransaction()
+      .setBytecodeFileId(fileId)
       .setConstructorParameters(constructorArgs(o))
       .setGas(DEPLOY_GAS)
-      .setMaxTransactionFee(new Hbar(30))
+      .setMaxTransactionFee(new Hbar(100))
       .execute(client);
     const receipt = await response.getReceipt(client);
     if (receipt.contractId === null) throw new Error('the deploy receipt names no contract');
