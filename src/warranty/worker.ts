@@ -1,0 +1,494 @@
+// The warranty worker. Each tick it finishes covers still being issued, retests every warranted service,
+// quarantines one that fails, confirms the failure CONFIRM_DELAY_MS later on the same cases, and then signs
+// the breach and collects the payout from the vault; it expires covers after their grace and retires their
+// services.
+//
+// Everything it does is read back from the stores and the outbox, so a tick after a crash or a restart
+// carries on where the last one stopped. Vault writes follow the rules of src/vault/client.ts: the
+// transaction id is saved before the send, each id is sent at most once, and an unknown outcome is settled
+// by txStatus before any new id is made.
+import { TransactionId } from '@hiero-ledger/sdk';
+import type { NewEvent, State } from '../domain/types.ts';
+import { loadService } from '../foundry/pipeline.ts';
+import { type EventStore, hashOf } from '../kernel/events.ts';
+import { transition } from '../kernel/machine.ts';
+import { NeedsReview, type Outbox } from '../kernel/outbox.ts';
+import { SubmitError, type UnderwritingAction } from '../ledger/hcs.ts';
+import { canonicalTxId, type Ledger } from '../ledger/ledger.ts';
+import type { Fetcher } from '../sources/fetcher.ts';
+import { activationPaidOf, MAX_PRICE_AGE_S, NoRoom, PriceUnavailable, type Underwriter } from '../underwriter/agent.ts';
+import { type BreachClaim, coverIdOf, HEDERA_TESTNET_CHAIN_ID, type Hex, type SignedBreach } from '../vault/breach.ts';
+import type { CoverState, Vault } from '../vault/client.ts';
+import {
+  type CaseResult, caseKey, checksBeyondSchema, CONFIRM_DELAY_MS, freshParams, retest, RETEST_INTERVAL_MS, type RetestResult,
+} from './retest.ts';
+
+export { CONFIRM_DELAY_MS, RETEST_INTERVAL_MS } from './retest.ts';
+
+/** The vault lets a cover be expired only this long after its expiry. */
+export const GRACE_S = 86_400;
+/** After this long past expiry the vault expires a cover without reading the price. */
+export const DEAD_FEED_S = 30 * 86_400;
+/** Payout refusals in a row, for reasons that are not a known wait, after which no more are sent. */
+export const MAX_PAYOUT_REFUSALS = 3;
+/** Reverts that no later attempt with the same signed breach can get past. */
+const TERMINAL = new Set(['BadBreachTime', 'BadSignature']);
+/** Reverts that time can cure: nothing to pay yet, or a stale price. */
+const WAITS = new Set(['Undercollateralized', 'StalePrice', 'BadPrice']);
+/** Ticks on which a refusal's reason is looked for before it is taken as never having reached consensus. */
+export const MAX_REASON_READS = 5;
+
+export interface WarrantyDeps {
+  /** The Foundry's store: where services live and move. */
+  foundryStore: EventStore;
+  foundryId: string;
+  /** The Underwriter's store: retest, breach, payout and expiry notes. */
+  store: EventStore;
+  underwriterId: string;
+  underwriter: Underwriter;
+  vault: Vault;
+  /** Payouts actually sent to a beneficiary are booked here. */
+  vaultLedger: Ledger;
+  outbox: Outbox;
+  fetcher: Fetcher;
+  mirrorFetch: typeof fetch;
+  /** Signs breach claims with the examiner's key (breachSigner); the key itself never reaches the worker. */
+  breachSigner: { sign(claim: BreachClaim): SignedBreach };
+  /** The clock in milliseconds, read whenever a time matters: per service, per retest, per price check. */
+  now?: () => number;
+  newTxId?: (accountId: string) => string;
+  report?: (message: string) => void;
+}
+
+const defaultTxId = (accountId: string): string => canonicalTxId(TransactionId.generate(accountId).toString());
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Not now: nothing was sent that could still land; a later tick tries again. */
+class Wait extends Error {
+  override name = 'Wait';
+}
+
+const running = new WeakMap<WarrantyDeps, Promise<void>>();
+
+/** One pass over every service. A call while a pass is running shares that pass. */
+export function warrantyTick(deps: WarrantyDeps): Promise<void> {
+  let run = running.get(deps);
+  if (run === undefined) {
+    run = tick(deps).finally(() => running.delete(deps));
+    running.set(deps, run);
+  }
+  return run;
+}
+
+async function tick(deps: WarrantyDeps): Promise<void> {
+  const { foundryStore, underwriter } = deps;
+  const report = deps.report ?? ((m: string) => console.error(`warranty: ${m}`));
+  for (const { serviceId, payment } of underwriter.pending()) {
+    try {
+      await underwriter.issue(serviceId, payment);
+    } catch (error) {
+      if (!(error instanceof NoRoom || error instanceof PriceUnavailable)) report(`cover of ${serviceId}: ${messageOf(error)}`);
+    }
+  }
+  const ids = [...new Set(foundryStore.all().map((e) => e.serviceId))];
+  for (const id of ids) {
+    try {
+      if (underwriter.status(id) === 'abandoned') {
+        await underwriter.refund?.(id);
+      }
+      await serviceTick(deps, id, report);
+    } catch (error) {
+      if (error instanceof Wait || error instanceof NeedsReview) continue;
+      report(`service ${id}: ${messageOf(error)}`);
+    }
+  }
+}
+
+type Case = Pick<CaseResult, 'label' | 'params' | 'outcome' | 'pinned'>;
+type RetestNote = {
+  k: number; phase: 'watch' | 'confirm'; at: number; outcome: RetestResult['outcome']; evidence: Hex;
+  cases: Case[]; fresh: Record<string, string>[];
+};
+const failedKeys = (r: RetestNote): string[] => r.cases.filter((c) => c.outcome === 'fail').map(caseKey);
+/**
+ * Whether a retest clears a quarantined service (R16): no case failed and every pinned case passed. Live and
+ * fresh doubts do not hold it back; a pinned case in doubt, or that cannot be pinned, does.
+ */
+const cleared = (r: RetestNote): boolean => {
+  const pinned = r.cases.filter((c) => c.pinned);
+  if (r.cases.some((c) => c.outcome === 'fail')) return false;
+  return pinned.length > 0 ? pinned.every((c) => c.outcome === 'pass') : r.outcome === 'pass';
+};
+
+async function serviceTick(deps: WarrantyDeps, id: string, report: (m: string) => void): Promise<void> {
+  const { foundryStore, foundryId, store, underwriterId, underwriter, vault, vaultLedger, outbox } = deps;
+  const newTxId = deps.newTxId ?? defaultTxId;
+  const clock = deps.now ?? Date.now;
+  const service = loadService(foundryStore, id);
+  if (service === undefined || !['alive', 'quarantined', 'settled'].includes(service.state)) return;
+  const cover = underwriter.coverOf(id);
+  if (cover === undefined) return; // not warranted
+  const paid = activationPaidOf(foundryStore, id);
+  const coverId = coverIdOf(id);
+  // One time for this service's decisions; retests and price checks read the clock again when they run.
+  const now = clock();
+  const nowS = Math.floor(now / 1000);
+  const graceOver = nowS > cover.expiry + GRACE_S;
+
+  const noteId = (what: string) => `${id}:wr:${what}`;
+  const has = (s: EventStore, eventId: string) => s.all(id).some((e) => e.id === eventId);
+  const find = (what: string): NewEvent | undefined => store.all(id).find((e) => e.id === noteId(what));
+  const note = (what: string, data: Record<string, unknown>, actor = underwriterId): boolean =>
+    store.append({
+      id: noteId(what), serviceId: id, type: 'note', actor,
+      inputHash: hashOf(data), outputHash: hashOf(data), cost: 0n, data: { ...data, at: clock() },
+    });
+  /** Notes once and reports once: a problem that holds every tick is not reported every tick. */
+  const once = (what: string, message: string, data: Record<string, unknown> = {}) => {
+    if (note(what, { problem: message, ...data })) report(`service ${id}: ${message}`);
+  };
+  const underwriting = (action: UnderwritingAction, txId?: string) => ({ action, txId });
+  const move = (to: State, eventId: string, data: unknown = {}) => {
+    if (has(foundryStore, eventId)) return;
+    transition(foundryStore, id, to, {
+      id: eventId, actor: foundryId, inputHash: hashOf(data), outputHash: hashOf(data), cost: 0n, data,
+    });
+  };
+  const state = () => loadService(foundryStore, id)!.state;
+
+  const retests = (): RetestNote[] =>
+    store.all(id).flatMap((e) => {
+      const d = e.data as Partial<RetestNote> & { retest?: { outcome: RetestNote['outcome']; evidence: Hex } };
+      return e.type === 'note' && d?.retest !== undefined && typeof d.k === 'number'
+        ? [{
+          k: d.k, phase: d.phase!, at: d.at!, outcome: d.retest.outcome, evidence: d.retest.evidence,
+          cases: d.cases ?? [], fresh: d.fresh ?? [],
+        }]
+        : [];
+    });
+
+  /** Retests and records it; decisions are made from the note, so a crash cannot lose one. */
+  const runRetest = async (phase: RetestNote['phase'], fresh?: Record<string, string>[]): Promise<RetestNote> => {
+    const k = (retests().at(-1)?.k ?? 0) + 1;
+    const params = fresh ?? (await freshParams(service.exam, deps.mirrorFetch));
+    // Pinned cases that passed before: only these can fail now (see retest's baseline).
+    const baseline = [...new Set(retests().flatMap((x) => x.cases.filter((c) => c.pinned && c.outcome === 'pass').map(caseKey)))];
+    // The time the retest runs: a breach is dated by it.
+    const at = clock();
+    const r = await retest(service.spec!, service.exam, params, deps.fetcher, { baseline });
+    // The case hashes are the preimage of the evidence: hashOf({cases: hashes, failures}).
+    const data = {
+      retest: { outcome: r.outcome, evidence: r.evidence }, failures: r.failures, phase, k, fresh: params,
+      cases: r.cases.map(({ label, params: p, pinned, outcome, hash }) => ({ label, params: p, pinned, outcome, hash })),
+      ...(checksBeyondSchema(service.exam) ? {} : { scope: 'schema and determinism only' }),
+    };
+    store.append({
+      id: noteId(`retest:${k}`), serviceId: id, type: 'note', actor: 'examiner',
+      inputHash: hashOf({ spec: service.spec, fresh: params }), outputHash: hashOf(data), cost: 0n, data: { ...data, at },
+    });
+    return { k, phase, at, outcome: r.outcome, evidence: r.evidence, cases: data.cases, fresh: params };
+  };
+
+  // Once, so the cover's record says what its retests can and cannot see.
+  if (!has(store, noteId('cover'))) {
+    note('cover', {
+      cover: { coverId, expiry: cover.expiry, txId: cover.txId },
+      retests: checksBeyondSchema(service.exam) ? 'schema, determinism, rules and cross-checks' : 'schema and determinism only',
+    });
+  }
+
+  /** The service leaves for good once its cover is paid or expired. */
+  const finish = (c: CoverState, txId?: string) => {
+    if (c.status === 2) {
+      if (state() === 'quarantined') move('settled', noteId('settled'), { coverId });
+      move('retired', noteId('retired'), { coverId, reason: 'paid' });
+    } else if (c.status === 3) {
+      if (find('expire') === undefined) note('expire', { underwriting: underwriting('expire', txId) });
+      move('retired', noteId('retired'), { coverId, reason: state() === 'settled' ? 'paid' : 'expired' });
+    }
+  };
+
+  /** Whether the vault's price is usable now, by a fresh clock read. */
+  const priceFresh = async (): Promise<boolean> => {
+    try {
+      const s = await vault.state();
+      return s.priceE8 > 0n && Math.floor(clock() / 1000) - s.updatedAt <= MAX_PRICE_AGE_S;
+    } catch {
+      return false;
+    }
+  };
+
+  /** Attempt numbers: the first with neither an outcome note nor a refusal note. */
+  const attempt = (what: 'payout' | 'expire'): number => {
+    let n = 1;
+    while (has(store, noteId(`${what}:${n}`)) || has(store, noteId(`${what}-fail:${n}`))) n++;
+    return n;
+  };
+
+  /** What became of a transaction that may have been sent; null while it may still land. */
+  const lookup = async (txId: string): Promise<'success' | 'failed' | null> => {
+    const s = await vault.txStatus(txId);
+    return s === 'unknown' ? null : s;
+  };
+
+  /**
+   * One vault write under the outbox. check runs only for an attempt that cannot have been sent yet, and
+   * throws Wait when the write should not be sent now.
+   */
+  const write = async (
+    what: 'payout' | 'expire', send: (txId: string) => Promise<unknown>, check: () => Promise<void>,
+  ): Promise<{ n: number; txId: string; ok: boolean }> => {
+    const n = attempt(what);
+    const key = `wr:${id}:${what}:${n}`;
+    if (!has(store, noteId(`${what}-sending:${n}`))) await check();
+    const mk = async () => ({ txId: newTxId(underwriterId) });
+    const { txId } = await outbox.run(`${key}:plan`, mk, mk);
+    // Written just before the claim: from here the write may be in flight, and is only ever recovered.
+    note(`${what}-sending:${n}`, { sending: what, attempt: n, txId });
+    const outcome = await outbox.run<{ ok: boolean; status?: string }>(
+      key,
+      async () => {
+        try {
+          await send(txId);
+          return { ok: true };
+        } catch (error) {
+          if (error instanceof SubmitError && error.rejected) return { ok: false, status: error.status ?? 'rejected' };
+          throw error;
+        }
+      },
+      async () => {
+        // By id, not by cover(): someone else may have expired the cover, or a payout been partial.
+        const s = await lookup(txId);
+        return s === null ? null : { ok: s === 'success' };
+      },
+    );
+    if (!outcome.ok) {
+      // Often not on the mirror node yet, right after the receipt: then it is read again on later ticks.
+      const reason = await vault.revertOf(txId).catch(() => undefined);
+      note(`${what}-fail:${n}`, {
+        refused: what, txId, status: outcome.status, ...(reason !== undefined && { reason: reason ?? 'unreadable' }),
+      });
+    }
+    return { n, txId, ok: outcome.ok };
+  };
+
+  /** Expires the cover once its grace is over, then retires the service. */
+  const expire = async (): Promise<void> => {
+    if (!graceOver) return;
+    const { txId, ok } = await write('expire', (txId) => vault.expire(txId, coverId), async () => {
+      const c = await vault.cover(coverId);
+      if (c.status !== 1) {
+        finish(c);
+        throw new Wait('the cover is no longer live');
+      }
+      if (nowS <= c.expiry + DEAD_FEED_S && !(await priceFresh())) throw new Wait('the vault price is stale');
+    });
+    const c = await vault.cover(coverId);
+    if (ok && c.status === 3) finish(c, txId);
+    else if (!ok) finish(c); // refused: someone else may have expired or the cover been paid
+  };
+
+  /**
+   * Why refused payout n reverted: the vault error, 'unreadable' if the mirror node shows the result but names
+   * no error, 'pending' while it shows nothing yet, and 'unseen' once it has shown nothing for MAX_REASON_READS
+   * ticks: a refusal at precheck, which never reached consensus.
+   */
+  const reasonOf = async (n: number): Promise<string> => {
+    const refused = find(`payout-fail:${n}`)!.data as { reason?: string; txId: string };
+    if (refused.reason !== undefined) return refused.reason;
+    const known = find(`payout-reason:${n}`);
+    if (known !== undefined) return (known.data as { reason: string }).reason;
+    let tries = 0;
+    while (has(store, noteId(`payout-reason-try:${n}:${tries + 1}`))) tries++;
+    if (tries >= MAX_REASON_READS) return 'unseen';
+    const reason = await vault.revertOf(refused.txId).catch(() => undefined);
+    if (reason === undefined) {
+      note(`payout-reason-try:${n}:${tries + 1}`, { txId: refused.txId });
+      return tries + 1 >= MAX_REASON_READS ? 'unseen' : 'pending';
+    }
+    note(`payout-reason:${n}`, { txId: refused.txId, reason: reason ?? 'unreadable' });
+    return reason ?? 'unreadable';
+  };
+
+  /** Reasons of the payout refusals since the last payout that went through. */
+  const refusals = async (): Promise<string[]> => {
+    const out: string[] = [];
+    for (let n = 1; ; n++) {
+      if (has(store, noteId(`payout:${n}`))) out.length = 0;
+      else if (find(`payout-fail:${n}`) === undefined) return out;
+      else out.push(await reasonOf(n));
+    }
+  };
+
+  /**
+   * Whether payouts are given up: a refusal no attempt can get past, or MAX_PAYOUT_REFUSALS in a row that
+   * reached consensus for a reason that is not a known wait. Throws Wait while a reason is still unknown, so
+   * nothing more is sent until it is.
+   */
+  const stopped = async (): Promise<boolean> => {
+    if (find('payout-stopped') !== undefined) return true;
+    const seen = await refusals();
+    const terminal = seen.find((r) => TERMINAL.has(r));
+    if (terminal === undefined && seen.includes('pending')) throw new Wait('the reason of a refused payout is not known yet');
+    const counted = seen.filter((r) => r !== 'unseen' && !WAITS.has(r));
+    if (terminal === undefined && counted.length < MAX_PAYOUT_REFUSALS) return false;
+    const why = terminal !== undefined ? `the vault refused the payout with ${terminal}` : `the vault refused the payout ${counted.length} times in a row`;
+    once('payout-stopped', `${why}; no more payouts are sent for this breach`, { reason: terminal ?? 'refused' });
+    return true;
+  };
+
+  /** Claims any payout credited to `owed[beneficiary]` in the vault. */
+  const claimCredited = async (n: number, beneficiary: Hex, credited: bigint): Promise<void> => {
+    if (credited <= 0n || vault.claimFor === undefined || paid === undefined) return;
+    if (has(store, noteId(`claim:${n}`)) || has(store, noteId(`claim-fail:${n}`))) return;
+    if (vault.owed !== undefined) {
+      const owedNow = await vault.owed(beneficiary).catch(() => credited);
+      if (owedNow === 0n) return;
+    }
+    const key = `wr:${id}:claim:${n}`;
+    const mk = async () => ({ txId: newTxId(underwriterId) });
+    const { txId } = await outbox.run(`${key}:plan`, mk, mk);
+    const outcome = await outbox.run<{ ok: boolean; status?: string }>(
+      key,
+      async () => {
+        try {
+          await vault.claimFor!(txId, beneficiary);
+          return { ok: true };
+        } catch (error) {
+          if (error instanceof SubmitError && error.rejected) return { ok: false, status: error.status ?? 'rejected' };
+          throw error;
+        }
+      },
+      async () => {
+        const s = await lookup(txId);
+        return s === null ? null : { ok: s === 'success' };
+      },
+    );
+    if (outcome.ok) {
+      vaultLedger.record({ txId, serviceId: id, direction: 'out', kind: 'payout', counterparty: paid.payer, amount: credited });
+      note(`claim:${n}`, { underwriting: underwriting('claim', txId), beneficiary, amount: credited.toString() });
+    } else {
+      note(`claim-fail:${n}`, { refused: 'claim', txId, status: outcome.status });
+      report(`service ${id}: claimFor for credited payout ${n} refused (${outcome.status ?? 'failed'})`);
+    }
+  };
+
+  /** One payout attempt with the signed breach. A partial payout leaves the cover live: later ticks collect the rest. */
+  const collect = async (signed: SignedBreach): Promise<void> => {
+    if (paid === undefined) throw new Error('the activation payment of this cover is not recorded');
+    // Nothing more is sent; the cover is released once its grace is over.
+    if (await stopped()) return expire();
+    let blocked = false;
+    const { n, txId, ok } = await write('payout', (txId) => vault.payout(txId, signed), async () => {
+      const c = await vault.cover(coverId);
+      if (c.status !== 1) {
+        finish(c);
+        throw new Wait('the cover is no longer live');
+      }
+      let canPay = false;
+      try {
+        const s = await vault.state();
+        canPay = s.balance > 0n && s.priceE8 > 0n && Math.floor(clock() / 1000) - s.updatedAt <= MAX_PRICE_AGE_S;
+      } catch {
+        canPay = false;
+      }
+      if (!canPay) {
+        blocked = true;
+        throw new Wait('the vault cannot pay now');
+      }
+    }).catch(async (error: unknown) => {
+      // The remainder is collectable only until the cover is expired: once the grace is over, release it.
+      if (error instanceof Wait && blocked && graceOver) await expire();
+      throw error;
+    });
+    if (ok) {
+      const moved = await vault.payoutOf(txId);
+      if (moved === undefined) throw new Wait('the payout result is not on the mirror node yet');
+      const sent = moved.paid - moved.credited;
+      // Only what reached the beneficiary is booked; a credit stays in the vault until claimed.
+      if (sent > 0n) {
+        vaultLedger.record({ txId, serviceId: id, direction: 'out', kind: 'payout', counterparty: paid.payer, amount: sent });
+      }
+      note(`payout:${n}`, {
+        underwriting: underwriting('payout', txId), paid: moved.paid.toString(), sent: sent.toString(),
+        credited: moved.credited.toString(),
+        ...(moved.credited > 0n && { creditNote: 'credited to owed in the vault; claiming with claimFor' }),
+      });
+      if (moved.credited > 0n) await claimCredited(n, cover.beneficiary, moved.credited);
+    } else await stopped().catch((error: unknown) => {
+      if (!(error instanceof Wait)) throw error;
+    });
+    finish(await vault.cover(coverId));
+  };
+
+  if (state() === 'settled') {
+    for (const e of store.all(id)) {
+      const m = /^.+:wr:payout:(\d+)$/.exec(e.id);
+      const credited = m ? BigInt((e.data as { credited?: string })?.credited ?? '0') : 0n;
+      if (m && credited > 0n) await claimCredited(Number(m[1]), cover.beneficiary, credited);
+    }
+    move('retired', noteId('retired'), { coverId, reason: 'paid' });
+    return;
+  }
+  const breach = find('breach');
+  if (breach !== undefined) return collect((breach.data as { breach: SignedBreach }).breach);
+
+  const last = retests().at(-1);
+  if (state() === 'alive') {
+    // An expired cover is not retested: the service is no longer sold, and leaves at the end of the grace.
+    if (nowS >= cover.expiry) return expire();
+    // A failing retest whose move was lost in a crash is acted on before a new one is made.
+    let r = last;
+    const decided = r === undefined || r.phase !== 'watch' || r.outcome !== 'fail' || has(foundryStore, noteId(`quarantine:${r.k}`));
+    if (decided && (r === undefined || now - r.at >= RETEST_INTERVAL_MS)) r = await runRetest('watch');
+    if (r !== undefined && r.phase === 'watch' && r.outcome === 'fail') {
+      move('quarantined', noteId(`quarantine:${r.k}`), { retest: r.k, breachedAt: Math.floor(r.at / 1000), evidence: r.evidence });
+    }
+    return;
+  }
+
+  // Quarantined. Whatever else holds, a cover past its grace is released, so no service stays here for ever.
+  if (graceOver) return expire();
+  // The first failing retest is the one that moved it here.
+  const moved = foundryStore.all(id).findLast((e) => e.to === 'quarantined');
+  const firstK = (moved?.data as { retest?: number } | undefined)?.retest;
+  const first = retests().find((x) => x.k === firstK);
+  if (first === undefined) throw new Error('quarantined with no record of the failing retest');
+  const breachedAt = Math.floor(first.at / 1000);
+  // No breach can be signed for a failure after expiry: wait for the grace and release.
+  if (breachedAt > cover.expiry) return;
+  const wanted = failedKeys(first);
+  /** A confirmation fails every case the first retest failed, with the same params. */
+  const confirms = (r: RetestNote) => r.outcome === 'fail' && wanted.every((key) => failedKeys(r).includes(key));
+  let r = last!;
+  const pending = r.k > first.k && r.phase === 'confirm' && (cleared(r) || confirms(r));
+  if (!pending) {
+    if (clock() - r.at < CONFIRM_DELAY_MS) return;
+    // The same fresh params as the first, so its cases can be failed again.
+    r = await runRetest('confirm', first.fresh);
+  }
+  if (cleared(r)) {
+    move('alive', noteId(`alive:${r.k}`), { retest: r.k });
+    return;
+  }
+  // Inconclusive, or a failure of other cases: never pays and never releases; confirm again later.
+  if (!confirms(r)) return;
+  // The vault takes breachedAt only from the cover's issue time on chain, with no slack.
+  const issuedAt = await vault.consensusTimeOf(cover.txId);
+  if (issuedAt === undefined) throw new Wait('the issue time of the cover is not on the mirror node yet');
+  // A first failure dated before the cover only by clock skew: the confirming retest, which failed the same
+  // cases, dates the breach instead, with its own evidence.
+  const dated = breachedAt >= issuedAt ? first : Math.floor(r.at / 1000) >= issuedAt ? r : undefined;
+  if (dated === undefined || Math.floor(dated.at / 1000) > cover.expiry) {
+    return once('unsigned', 'the failing retests are dated before the cover was on chain, so no breach is signed', { breachedAt, issuedAt });
+  }
+  const claim: BreachClaim = {
+    chainId: HEDERA_TESTNET_CHAIN_ID, vault: vault.evmAddress, coverId, evidence: dated.evidence, breachedAt: Math.floor(dated.at / 1000),
+  };
+  // Stored before any use, so every payout attempt sends the same signed breach.
+  note('breach', { breach: deps.breachSigner.sign(claim), confirmedBy: r.k, firstRetest: first.k, datedBy: dated.k });
+  return collect((find('breach')!.data as { breach: SignedBreach }).breach);
+}
+
+/** The id of one of the worker's notes on a service, such as 'breach', 'payout:1' or 'retest:3'. */
+export const warrantyNoteId = (serviceId: string, what: string): string => `${serviceId}:wr:${what}`;
