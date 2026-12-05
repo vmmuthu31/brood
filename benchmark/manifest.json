@@ -19,7 +19,7 @@
     "Offline numbers use synthetic fixtures and hand-written specs: they measure the examiner, not the model and not live data.",
     "A service that hard-codes a value that is true at exam time and the same for every case (the exchange rate, the oracle price) cannot be told from a correct one by these cases: only the account id and the per-account cross-checks separate them.",
     "Hidden cases are public in this benchmark: they are written in this file, so a service that is only a lookup table over the account ids of the visible and hidden cases passes. The live run's hidden cases are not secret either. Only a buyer exam with random hidden cases, whose salt is revealed at the exam, can catch that.",
-    "A cross-check tolerance lets a value inside it pass: the oracle price is checked within 1 percent, so a price 0.5 percent off passes.",
+    "A cross-check tolerance lets a value inside it pass: the oracle price is checked within 0 percent, so any drift is a failure; the drift mutant that used to sit inside the 1 percent tolerance now fails.",
     "The mutant set is a list of known mistakes, not all possible ones: zero false passes means those mutants were caught, nothing more.",
     "Cross-checks read the same mirror node (or the same oracle) as the service, so a fault in the source itself is not caught.",
     "The benchmark has at most a handful of requests per class: a rate over a few requests carries wide uncertainty."

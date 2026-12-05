@@ -1,17 +1,17 @@
 {
   "mode": "offline",
   "modeNote": "OFFLINE: hand-written reference and mutant services judged by the examiner against synthetic fixtures; impossible and hostile requests go through the full pipeline with a scripted model. No real model, no network, no money. It measures the examiner, not the model.",
-  "generatedAt": "2026-12-05T16:23:42.529Z",
-  "manifestHash": "4f12ea4083abdfc990dacb6bfc36efafb170294e1bd7bd4563c807523b4cbba3",
+  "generatedAt": "2026-12-05T16:37:59.650Z",
+  "manifestHash": "9d2e1e68a269ff9ec69ba2f5e7b4931b460389d2b012e6614d906bdf473ca388",
   "codeHash": "a53950447388264985683f0dfddfd676d2af6ed4bb35fae91d6e28d3d32d85e7",
   "blindSpotsHash": "321417144ce713192b358bf1890daef0c2b53a6a3de0942420b92e56ec22295c",
   "registration": {
     "status": "registered locally only (no HCS anchor)",
-    "hash": "4f12ea4083abdfc990dacb6bfc36efafb170294e1bd7bd4563c807523b4cbba3",
+    "hash": "9d2e1e68a269ff9ec69ba2f5e7b4931b460389d2b012e6614d906bdf473ca388",
     "codeHash": "a53950447388264985683f0dfddfd676d2af6ed4bb35fae91d6e28d3d32d85e7",
     "blindSpotsHash": "321417144ce713192b358bf1890daef0c2b53a6a3de0942420b92e56ec22295c",
-    "registeredAt": "2026-12-05T16:23:41.454Z",
-    "commit": "d771a40cc558fb400410ca6f82383bb04767f1b3"
+    "registeredAt": "2026-12-05T16:37:58.581Z",
+    "commit": "67de6cc29fe13756c50ee92cc7d7c155e5ee7cc2"
   },
   "unregistered": false,
   "counts": {
@@ -564,7 +564,7 @@
     "Offline numbers use synthetic fixtures and hand-written specs: they measure the examiner, not the model and not live data.",
     "A service that hard-codes a value that is true at exam time and the same for every case (the exchange rate, the oracle price) cannot be told from a correct one by these cases: only the account id and the per-account cross-checks separate them.",
     "Hidden cases are public in this benchmark: they are written in this file, so a service that is only a lookup table over the account ids of the visible and hidden cases passes. The live run's hidden cases are not secret either. Only a buyer exam with random hidden cases, whose salt is revealed at the exam, can catch that.",
-    "A cross-check tolerance lets a value inside it pass: the oracle price is checked within 1 percent, so a price 0.5 percent off passes.",
+    "A cross-check tolerance lets a value inside it pass: the oracle price is checked within 0 percent, so any drift is a failure; the drift mutant that used to sit inside the 1 percent tolerance now fails.",
     "The mutant set is a list of known mistakes, not all possible ones: zero false passes means those mutants were caught, nothing more.",
     "Cross-checks read the same mirror node (or the same oracle) as the service, so a fault in the source itself is not caught.",
     "The benchmark has at most a handful of requests per class: a rate over a few requests carries wide uncertainty."
