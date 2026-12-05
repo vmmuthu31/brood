@@ -76,7 +76,7 @@ export function llmComplete(
   const key = env.LLM_API_KEY || env.NVIDIA_API_KEY;
   const base = env.LLM_BASE_URL || (env.NVIDIA_API_KEY ? 'https://integrate.api.nvidia.com/v1' : undefined);
   if (!base) throw new Error('LLM_BASE_URL is not set');
-  const fallbackModel = env.LLM_MODEL || (env.NVIDIA_API_KEY ? 'meta/llama-3.1-70b-instruct' : '');
+  const fallbackModel = env.LLM_MODEL || (env.NVIDIA_API_KEY ? 'moonshotai/kimi-k3.1-pro' : '');
   const models: Record<Tier, string> = {
     fast: env.LLM_MODEL_FAST || fallbackModel,
     strong: env.LLM_MODEL_STRONG || fallbackModel,

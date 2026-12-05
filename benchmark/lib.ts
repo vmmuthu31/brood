@@ -762,7 +762,7 @@ export function exitCodeFor(report: Report): 0 | 1 {
 
 /** Variables a live run reads. Their names are reported, their values never. */
 export function liveMissing(env: Record<string, string | undefined>): string[] {
-  const missing = ['FOUNDRY_ID', 'FOUNDRY_KEY', 'METER_ID', 'EXAMINER_KEY', 'LLM_BASE_URL'].filter((n) => !env[n]);
+  const missing = ['FOUNDRY_ID', 'FOUNDRY_KEY', 'METER_ID', 'EXAMINER_KEY', ...(env.NVIDIA_API_KEY ? [] : ['LLM_BASE_URL'])].filter((n) => !env[n]);
   const models = Boolean(env.LLM_MODEL) || (Boolean(env.LLM_MODEL_FAST) && Boolean(env.LLM_MODEL_STRONG));
   if (!models) missing.push('LLM_MODEL (or both LLM_MODEL_FAST and LLM_MODEL_STRONG)');
   return missing;

@@ -122,7 +122,7 @@ async function liveRun(report: Awaited<ReturnType<typeof runOffline>>, manifest:
   const { llmComplete } = await import('../src/meter/server.ts');
   const { mirrorFetcher } = await import('../src/sources/fetcher.ts');
   // No warranty here: a benchmark run buys nothing, so it never needs cover.
-  const { warranty: _warranty, ...config } = configFrom(env, ['LLM_BASE_URL']);
+  const { warranty: _warranty, ...config } = configFrom(env, env.NVIDIA_API_KEY ? [] : ['LLM_BASE_URL']);
   // Its own directory, so the books of a benchmark run do not mix with the served ones.
   const stack = await startStack({
     ...config,

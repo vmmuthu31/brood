@@ -16,7 +16,8 @@ import { mirrorFetcher } from '../src/sources/fetcher.ts';
 try {
   const env = process.env;
   const breach = process.argv.slice(2).includes('--breach');
-  const { warranty, ...config } = configFrom(env, ['BUYER_ID', 'BUYER_KEY', 'LLM_BASE_URL', ...WARRANTY_ENV]);
+  const llmReq = env.NVIDIA_API_KEY ? [] : ['LLM_BASE_URL'];
+  const { warranty, ...config } = configFrom(env, ['BUYER_ID', 'BUYER_KEY', ...llmReq, ...WARRANTY_ENV]);
   const { id, key } = config.foundry;
   const uw = warranty!.underwriter;
   const request = new URL('../examples/balance-request.json', import.meta.url);
