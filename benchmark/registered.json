@@ -1,0 +1,8 @@
+{
+  "hash": "9ebb8b83bb982abf72ffb4830fb3584bfb22330b3ebd608cac336b6871fdab25",
+  "codeHash": "a5da1648a2f4625571f46f764066490ff4215be13f7aaf72b8920b2a1d5a79a4",
+  "blindSpotsHash": "0b59a9f17c6dfade9247af76aa7699f1d87c43659821a15987b5343ac012b72e",
+  "registeredAt": "2026-12-05T02:11:47.556Z",
+  "commit": "3eb91e1168d0f78f287df23cc50ed3cc05079c02",
+  "commitNote": "commit is the parent of the commit that holds this file, read at registration time; codeHash, not the commit, identifies the measured code"
+}
