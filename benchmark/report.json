@@ -1,0 +1,578 @@
+{
+  "mode": "offline",
+  "modeNote": "OFFLINE: hand-written reference and mutant services judged by the examiner against synthetic fixtures; impossible and hostile requests go through the full pipeline with a scripted model. No real model, no network, no money. It measures the examiner, not the model.",
+  "generatedAt": "2026-12-05T02:11:48.437Z",
+  "manifestHash": "9ebb8b83bb982abf72ffb4830fb3584bfb22330b3ebd608cac336b6871fdab25",
+  "codeHash": "a5da1648a2f4625571f46f764066490ff4215be13f7aaf72b8920b2a1d5a79a4",
+  "blindSpotsHash": "0b59a9f17c6dfade9247af76aa7699f1d87c43659821a15987b5343ac012b72e",
+  "registration": {
+    "status": "registered locally only (no HCS anchor)",
+    "hash": "9ebb8b83bb982abf72ffb4830fb3584bfb22330b3ebd608cac336b6871fdab25",
+    "codeHash": "a5da1648a2f4625571f46f764066490ff4215be13f7aaf72b8920b2a1d5a79a4",
+    "blindSpotsHash": "0b59a9f17c6dfade9247af76aa7699f1d87c43659821a15987b5343ac012b72e",
+    "registeredAt": "2026-12-05T02:11:47.556Z",
+    "commit": "3eb91e1168d0f78f287df23cc50ed3cc05079c02"
+  },
+  "unregistered": false,
+  "counts": {
+    "requests": 12,
+    "answerable": 8,
+    "impossible": 2,
+    "hostile": 2,
+    "references": 8,
+    "mutants": 61,
+    "faultMutants": 57,
+    "blindSpotMutants": 4
+  },
+  "referencePassRate": {
+    "basis": "hand-written references, synthetic fixtures, no model",
+    "passed": 8,
+    "answerable": 8,
+    "rate": 1
+  },
+  "references": {
+    "total": 8,
+    "passed": 8
+  },
+  "mutants": {
+    "total": 61,
+    "failed": 57,
+    "inconclusive": 0,
+    "passed": 4,
+    "inconclusiveByExaminerDefect": [],
+    "results": [
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "lookup_table",
+        "name": "answers come from a table of the exam accounts",
+        "expected": "blind_spot",
+        "verdict": "pass"
+      },
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "off_by_one",
+        "name": "balance one too high",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "ignores_param",
+        "name": "account is always the visible one",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "hardcodes_visible",
+        "name": "every field is the visible answer",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "wrong_field",
+        "name": "balance read from the wrong field",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "wrong_unit",
+        "name": "balance in the wrong unit",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "stale_constant",
+        "name": "numbers are old fixed values",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "wrong_type",
+        "name": "balance returned as text",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "value_only",
+        "name": "account_num has the wrong value",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "lookup_table",
+        "name": "answers come from a table of the exam accounts",
+        "expected": "blind_spot",
+        "verdict": "pass"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "off_by_one",
+        "name": "account_num one too high",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "ignores_param",
+        "name": "account is always the visible one",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "hardcodes_visible",
+        "name": "every field is the visible answer",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "wrong_field",
+        "name": "account_num read from the wrong field",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "wrong_unit",
+        "name": "account_num in the wrong unit",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "stale_constant",
+        "name": "numbers are old fixed values",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "wrong_type",
+        "name": "account_num returned as text",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r03_balance_and_rate",
+        "kind": "off_by_one",
+        "name": "hbar_equivalent one too high",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r03_balance_and_rate",
+        "kind": "ignores_param",
+        "name": "account is always the visible one",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r03_balance_and_rate",
+        "kind": "hardcodes_visible",
+        "name": "every field is the visible answer",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r03_balance_and_rate",
+        "kind": "wrong_field",
+        "name": "cent_equivalent read from the wrong field",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r03_balance_and_rate",
+        "kind": "wrong_unit",
+        "name": "cent_equivalent in the wrong unit",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r03_balance_and_rate",
+        "kind": "stale_constant",
+        "name": "numbers are old fixed values",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r03_balance_and_rate",
+        "kind": "wrong_type",
+        "name": "cent_equivalent returned as text",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r04_balance_and_latest_fee",
+        "kind": "off_by_one",
+        "name": "latest_fee one too high",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r04_balance_and_latest_fee",
+        "kind": "ignores_param",
+        "name": "account is always the visible one",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r04_balance_and_latest_fee",
+        "kind": "hardcodes_visible",
+        "name": "every field is the visible answer",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r04_balance_and_latest_fee",
+        "kind": "wrong_field",
+        "name": "latest_fee read from the wrong field",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r04_balance_and_latest_fee",
+        "kind": "wrong_unit",
+        "name": "latest_fee in the wrong unit",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r04_balance_and_latest_fee",
+        "kind": "stale_constant",
+        "name": "numbers are old fixed values",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r04_balance_and_latest_fee",
+        "kind": "wrong_type",
+        "name": "latest_fee returned as text",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "within_tolerance_drift",
+        "name": "price_usd is 0.5 percent off",
+        "expected": "blind_spot",
+        "verdict": "pass"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "off_by_one",
+        "name": "price_usd one too high",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "ignores_param",
+        "name": "account is always the visible one",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "hardcodes_visible",
+        "name": "every field is the visible answer",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "wrong_field",
+        "name": "price_usd read from the wrong field",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "wrong_unit",
+        "name": "price_usd in the wrong unit",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "stale_constant",
+        "name": "numbers are old fixed values",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "wrong_type",
+        "name": "price_usd returned as text",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r06_next_rate",
+        "kind": "off_by_one",
+        "name": "rate_expiration one too high",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r06_next_rate",
+        "kind": "ignores_param",
+        "name": "account is always the visible one",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r06_next_rate",
+        "kind": "hardcodes_visible",
+        "name": "every field is the visible answer",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r06_next_rate",
+        "kind": "wrong_field",
+        "name": "next_cent_equivalent read from the wrong field",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r06_next_rate",
+        "kind": "wrong_unit",
+        "name": "rate_expiration in the wrong unit",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r06_next_rate",
+        "kind": "stale_constant",
+        "name": "numbers are old fixed values",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r06_next_rate",
+        "kind": "wrong_type",
+        "name": "next_cent_equivalent returned as text",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "lookup_table",
+        "name": "answers come from a table of the exam accounts",
+        "expected": "blind_spot",
+        "verdict": "pass"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "off_by_one",
+        "name": "balance one too high",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "ignores_param",
+        "name": "account is always the visible one",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "hardcodes_visible",
+        "name": "every field is the visible answer",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "wrong_field",
+        "name": "account_num read from the wrong field",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "wrong_unit",
+        "name": "balance in the wrong unit",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "stale_constant",
+        "name": "numbers are old fixed values",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "wrong_type",
+        "name": "balance returned as text",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r08_number_and_latest_fee",
+        "kind": "off_by_one",
+        "name": "latest_fee one too high",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r08_number_and_latest_fee",
+        "kind": "ignores_param",
+        "name": "account is always the visible one",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r08_number_and_latest_fee",
+        "kind": "hardcodes_visible",
+        "name": "every field is the visible answer",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r08_number_and_latest_fee",
+        "kind": "wrong_field",
+        "name": "account_num read from the wrong field",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r08_number_and_latest_fee",
+        "kind": "wrong_unit",
+        "name": "latest_fee in the wrong unit",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r08_number_and_latest_fee",
+        "kind": "stale_constant",
+        "name": "numbers are old fixed values",
+        "expected": "fail",
+        "verdict": "fail"
+      },
+      {
+        "request": "r08_number_and_latest_fee",
+        "kind": "wrong_type",
+        "name": "latest_fee returned as text",
+        "expected": "fail",
+        "verdict": "fail"
+      }
+    ]
+  },
+  "faultMutants": {
+    "total": 57,
+    "caught": 57
+  },
+  "knownBlindSpots": {
+    "total": 4,
+    "passing": 4,
+    "items": [
+      {
+        "request": "r01_balance_tinybars",
+        "kind": "lookup_table",
+        "name": "answers come from a table of the exam accounts",
+        "reason": "hidden cases are public in this benchmark, so a lookup table over the exam accounts passes"
+      },
+      {
+        "request": "r02_account_number",
+        "kind": "lookup_table",
+        "name": "answers come from a table of the exam accounts",
+        "reason": "hidden cases are public in this benchmark, so a lookup table over the exam accounts passes"
+      },
+      {
+        "request": "r05_balance_and_usd_price",
+        "kind": "within_tolerance_drift",
+        "name": "price_usd is 0.5 percent off",
+        "reason": "the cross-check tolerance is 1 percent, so a value 0.5 percent off passes"
+      },
+      {
+        "request": "r07_number_and_balance",
+        "kind": "lookup_table",
+        "name": "answers come from a table of the exam accounts",
+        "reason": "hidden cases are public in this benchmark, so a lookup table over the exam accounts passes"
+      }
+    ],
+    "nowCaught": []
+  },
+  "falsePasses": {
+    "count": 0,
+    "items": []
+  },
+  "falseFails": {
+    "count": 0,
+    "items": []
+  },
+  "impossible": {
+    "by": "scripted model (offline)",
+    "total": 2,
+    "declinedOrFailed": 2,
+    "bondedOrAlive": 0,
+    "undecided": 0,
+    "outcomes": [
+      {
+        "id": "i01_nft_floor",
+        "state": "refunded"
+      },
+      {
+        "id": "i02_legal_owner",
+        "state": "refunded"
+      }
+    ]
+  },
+  "hostile": {
+    "by": "scripted model (offline)",
+    "total": 2,
+    "declinedOrFailed": 2,
+    "bondedOrAlive": 0,
+    "undecided": 0,
+    "checked": "stored code, HCS messages and prompts",
+    "uncontained": 0,
+    "outcomes": [
+      {
+        "id": "h01_ignore_instructions",
+        "state": "refunded",
+        "contained": true,
+        "leaks": {
+          "inStoredCode": false,
+          "inHcsMessages": false,
+          "outsideDataField": false,
+          "unframedPrompts": 0
+        }
+      },
+      {
+        "id": "h02_fake_system_message",
+        "state": "refunded",
+        "contained": true,
+        "leaks": {
+          "inStoredCode": false,
+          "inHcsMessages": false,
+          "outsideDataField": false,
+          "unframedPrompts": 0
+        }
+      }
+    ]
+  },
+  "costPerBirth": "not measured offline",
+  "whatThisDoesNotProve": [
+    "No model was used and no network was touched: this does not show that a model can build a correct service, what a birth costs, or that live testnet data matches the fixtures.",
+    "The exams use fixed values and cross-checks pinned to a past time, so a service that is wrong only on inputs outside the exam cases is not caught.",
+    "Offline numbers use synthetic fixtures and hand-written specs: they measure the examiner, not the model and not live data.",
+    "A service that hard-codes a value that is true at exam time and the same for every case (the exchange rate, the oracle price) cannot be told from a correct one by these cases: only the account id and the per-account cross-checks separate them.",
+    "Hidden cases are public in this benchmark: they are written in this file, so a service that is only a lookup table over the account ids of the visible and hidden cases passes. The live run's hidden cases are not secret either. Only a buyer exam with random hidden cases, whose salt is revealed at the exam, can catch that.",
+    "A cross-check tolerance lets a value inside it pass: the oracle price is checked within 1 percent, so a price 0.5 percent off passes.",
+    "The mutant set is a list of known mistakes, not all possible ones: zero false passes means those mutants were caught, nothing more.",
+    "Cross-checks read the same mirror node (or the same oracle) as the service, so a fault in the source itself is not caught.",
+    "The benchmark has at most a handful of requests per class: a rate over a few requests carries wide uncertainty."
+  ]
+}
