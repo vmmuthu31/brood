@@ -18,7 +18,7 @@ Models propose; a deterministic kernel disposes. A model never moves funds. Ever
 ## What ran live on Hedera testnet (2026-12-06)
 
 - `pnpm vault:probe`: deployed a WarrantyVault, deposited 1 HBAR, issued a cover to the buyer, and paid it out on an examiner-signed breach. The buyer received 49,999,989 tinybars. The settings check passed and the Chainlink HBAR/USD feed was read on-chain.
-- `pnpm defense:live`: the Underwriter's vault defense on a throwaway vault. The vault held 106.7% of the collateral its cover requires, against a 120% target. The app's own `defendVault` chose a top-up (10,000,000 tinybars, rule-based) and the mirror node then showed exactly 120.0%. Log: `docs/live-defense-run.txt`.
+- `pnpm defense:live`: the Underwriter's vault defense on a throwaway vault. The vault held 106.7% of the collateral its cover requires, against a 120% target. The app's own `defendVault` chose a top-up (10,000,000 tinybars, rule-based) and the mirror node then showed exactly 120.0%. Log: `docs/live-defense-run.txt`. A second live run had the **model choose** the top-up (`chosenBy=model`, 9,999,984 tinybars; it only picks among guardrail-allowed actions, here a single one) and the mirror node again showed 120.0%. Log: `docs/live-defense-model-run.txt`.
 - `pnpm e2e`: one warranted sale end to end: quote, build, Red Team, repair, exam (passed), paid x402 activation (1,000,000 tinybars, settled through the facilitator) and a paid call (50,000 tinybars), on-chain cover, retest, publication to two HCS topics (Foundry and Underwriter), and reconciliation with nothing missing or unmatched in all three ledgers. Full log: `docs/live-e2e-run.txt`.
 - `pnpm e2e --breach`: the same sale, then the data source was broken on purpose. The next retest quarantined the service, a confirming retest a minute later failed too, the examiner signed the breach, and the vault paid the buyer 994,565 tinybars from the Underwriter's collateral. The service went to `retired`, its ENS name was revoked (HTTP 410), and all three ledgers reconciled with nothing missing or unmatched. Log: `docs/live-breach-run.txt`.
 
@@ -41,7 +41,7 @@ TypeScript on Node, run directly; x402 2.32.0 with `@x402/hedera`; `@hiero-ledge
 
 - We run the Examiner and the Underwriter; the payout needs our examiner key's signature. The vault guarantees collateral leaves only by a signed payout or expiry.
 - A retest can prove a service broken only when it changes its **past** (pinned replay); a service wrong only on live data is not caught.
-- The Underwriter's top-up choice is the deterministic rule-based fallback; no model chooses it. No swap adapter exists.
+- The Underwriter's model only picks among actions the guardrails allow (a single top-up in the live run), with a rule-based fallback; it never sets amounts or moves funds. No swap adapter exists.
 - On-chain scheduled expiry (HIP-1215) is not built; the worker calls `expire`.
 - The defense top-up has run live once, on a throwaway vault we under-funded on purpose; it has not yet reacted to a real price move inside the running service. No outside team has bought a service yet. Thresholds are first guesses, not calibrated.
 - Known small gaps: `claimFor` can under-book if another cover of the same beneficiary credits between its read and send; the Underwriter keeps the premium on an abandoned cover; the latest defense decision is kept in memory only.

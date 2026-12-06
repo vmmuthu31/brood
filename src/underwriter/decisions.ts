@@ -409,7 +409,8 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
       `Candidates: ${JSON.stringify(summary)}`,
       'Reply with JSON only: {"choice":"<id>","reason":"<short explanation>"}.',
     ].join('\n');
-    const raw = await deps.askModel(prompt).catch(() => '');
+    // One retry: the hosted model times out now and then; after that the deterministic fallback decides.
+    const raw = await deps.askModel(prompt).catch(() => deps.askModel!(prompt)).catch(() => '');
     const modelPick = parseModelChoice(raw, allowed);
     if (modelPick !== undefined) {
       picked = modelPick;

@@ -9,6 +9,7 @@ import { checkId, underwriterFrom } from '../src/app/config.ts';
 import { lockDataDir } from '../src/app/lock.ts';
 import { openData, openWarrantyData } from '../src/app/stack.ts';
 import { depositToVault } from '../src/app/vault.ts';
+import { llmComplete } from '../src/meter/server.ts';
 import { defendVault, mirrorReserve } from '../src/underwriter/decisions.ts';
 import { canonicalTxId, Ledger } from '../src/ledger/ledger.ts';
 import { hashscanTx } from '../src/payments/hashscan.ts';
@@ -89,10 +90,11 @@ try {
   });
   console.log(`   before: balance=${before.balance} required=${before.required} ratio=${(Number(before.balance) * 10000) / Number(before.required)} bps (target 12000)`);
 
-  console.log('4. run the defense (the app\'s own defendVault, rule-based fallback)');
+  console.log('4. run the defense (the app\'s own defendVault; a model picks among the allowed actions, rule-based fallback)');
   const decision = await defendVault({
     store: uwData.store, ledger: uwData.ledger, vaultLedger: scratchVaultLedger, outbox, vault, underwriterId: uw,
     availableReserve: () => mirrorReserve(uw, fetch),
+    ...(env.LLM_BASE_URL || env.NVIDIA_API_KEY ? { askModel: (prompt: string) => llmComplete(env, 90_000)(prompt, "fast") } : {}),
   });
   console.log(`   decision: ${decision.kind} chosenBy=${decision.chosenBy} deposit=${decision.depositTinybars} tinybars`);
   console.log(`   reason: ${decision.reason}`);

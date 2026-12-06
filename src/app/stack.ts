@@ -239,11 +239,13 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
     const report = w.report ?? ((m: string) => console.error(`warranty: ${m}`));
     const refundActivation = w.refundActivation ?? w.payPremium;
     const mirrorFetch = w.mirrorFetch ?? fetch;
-    // The deterministic fallback chooses: no model and no swap adapter are wired (see the README).
+    // A model picks among the candidate actions the guardrails already allow (it never moves funds itself); if it
+    // fails or answers off-list, the deterministic fallback chooses. No swap adapter is wired (see the README).
     const defended = defense({
       store: data.store, ledger: data.ledger, vaultLedger: data.vaultLedger, outbox, vault: w.vault,
       underwriterId: w.underwriterId, guardrails: w.guardrails ?? DEFAULT_GUARDRAILS, now,
       availableReserve: () => mirrorReserve(w.underwriterId, mirrorFetch),
+      askModel: (prompt) => o.complete(prompt, 'fast'),
     });
     const uw = underwriter({
       ...data, outbox, vault: w.vault, payPremium: w.payPremium, refundActivation,
