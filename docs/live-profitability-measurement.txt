@@ -1,0 +1,17 @@
+Live measurement on Hedera testnet (2026-12-06): is a call profitable after network fees?
+
+Setup: pnpm serve running; service svc-3d8a628531f8.brood.eth (alive, covered); 8 paid calls of 150,000 tinybars
+each, signed by the team-made external account (not an independent customer); then pnpm publish-books.
+
+Ledger before: 60 entries, Foundry network fees total 61,342,599 tinybars.
+Ledger after:  68 entries (+8 calls), fees total 64,074,533 tinybars. publish-books booked 5 Foundry and 7
+Underwriter fee entries, published 8 + 2 HCS messages, all three ledgers reconciled (missing=[] unmatched=[]).
+
+Revenue added: 8 x 150,000 = 1,200,000 tinybars
+Foundry fees added: 64,074,533 - 61,342,599 = 2,731,934 tinybars (about 341,000 per call, mostly HCS publication)
+Result: -1,531,934 tinybars. At 150,000 per call the Foundry LOSES money after fees.
+
+Break-even price per call on this measurement: about 341,000 tinybars (plus the premium and inference share).
+Not a claim of profit. The quote's pricing example was raised accordingly (see examples/).
+Caveat: fees include the one-off publication of earlier entries and a retest, so the true marginal cost per call
+may be lower with batching; we did not measure that.

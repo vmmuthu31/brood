@@ -23,6 +23,7 @@ Models propose; a deterministic kernel disposes. A model never moves funds. Ever
 - `pnpm e2e --breach`: the same sale, then the data source was broken on purpose. The next retest quarantined the service, a confirming retest a minute later failed too, the examiner signed the breach, and the vault paid the buyer 994,565 tinybars from the Underwriter's collateral. The service went to `retired`, its ENS name was revoked (HTTP 410), and all three ledgers reconciled with nothing missing or unmatched. Log: `docs/live-breach-run.txt`.
 
 - `pnpm buy` from an account outside our own set: with `pnpm serve` running, one purchase signed by a separate testnet account (ED25519, not in `OWN_ACCOUNTS`). The Foundry's ledger booked 3,650,000 tinybars as **external revenue** and a +2,550,726 net margin before network fees; all three ledgers then reconciled. This account was created by the team, so it is **not an independent customer**; it shows the ledger classifies outside payers correctly. After about 3.17M tinybars of network fees one call is still a loss. Log: `docs/live-external-purchase.txt`.
+- **Profitability measurement** (`docs/live-profitability-measurement.txt`): 8 further paid calls (150,000 tinybars each, 1,200,000 in total) added 2,731,934 tinybars of Foundry network fees, mostly HCS publication. So at 150,000 per call the Foundry **loses** about 1.53M tinybars; the measured break-even is roughly 341,000 tinybars per call. We report this instead of claiming profit.
 
 ## Tracks
 

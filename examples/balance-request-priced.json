@@ -55,7 +55,7 @@
       }
     }
   ],
-  "pricePerCall": "150000",
+  "pricePerCall": "400000",
   "activationFee": "3500000",
   "call": {
     "account": "0.0.3"
