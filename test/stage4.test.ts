@@ -10,7 +10,7 @@ import { openRequest, loadService } from '../src/foundry/pipeline.ts';
 import { transition } from '../src/kernel/machine.ts';
 import { hashOf } from '../src/kernel/events.ts';
 import {
-  MAX_WALLET_WAITS, recordActivationPaid, underwriter,
+  MAX_FAILURES, recordActivationPaid, RefusedForNow, underwriter,
 } from '../src/underwriter/agent.ts';
 import {
   collateralRatioBps, computeCandidates, DEFAULT_GUARDRAILS, defendVault, fallbackChoice, shortfallFor,
@@ -105,7 +105,7 @@ function createBondedService(fStore: EventStore): string {
 }
 
 describe('smaller known gaps', () => {
-  it('warns on empty wallet (INSUFFICIENT_PAYER_BALANCE) and stops retrying after MAX_WALLET_WAITS, then refunds', async () => {
+  it('waits on an empty wallet (INSUFFICIENT_PAYER_BALANCE) without giving the cover up or refunding', async () => {
     const s = stores();
     const id = createBondedService(s.fStore);
     const warnings: string[] = [];
@@ -137,38 +137,14 @@ describe('smaller known gaps', () => {
     const payment = { txId: `${BUYER}@1700000000.000000001`, payer: BUYER, amount: 1_000_000n };
     recordActivationPaid(s.fStore, FOUNDRY, id, payment);
 
-    // First MAX_WALLET_WAITS - 1 attempts wait with a warning; MAX_WALLET_WAITS counts as a failure;
-    // with MAX_FAILURES = 3, repeated empty wallet eventually abandons.
-    for (let i = 0; i < MAX_WALLET_WAITS + 3; i++) {
-      await uw.issue(id, payment).catch(() => undefined);
-      if (uw.status(id) === 'abandoned') break;
-    }
-
-    expect(warnings.length).toBeGreaterThanOrEqual(1);
-    expect(warnings[0]).toContain(FOUNDRY);
-    expect(warnings[0]).toContain('insufficient HBAR balance');
-    expect(uw.status(id)).toBe('abandoned');
-
-    // Warranty tick refunds the abandoned service and moves it to refunded.
-    await warrantyTick({
-      foundryStore: s.fStore,
-      foundryId: FOUNDRY,
-      store: s.uStore,
-      underwriterId: UNDERWRITER,
-      underwriter: uw,
-      vault,
-      vaultLedger: s.vLedger,
-      outbox: s.outbox,
-      fetcher: async () => ({}),
-      mirrorFetch: fetch,
-      breachSigner: breachSigner(PrivateKey.generateECDSA()),
-      newTxId: (acc) => `${acc}@1700000000.${String(++seq).padStart(9, '0')}`,
-      report: (m) => warnings.push(m),
-    });
-
-    expect(refunds).toEqual([{ to: BUYER, amount: 1_000_000n }]);
-    expect(loadService(s.fStore, id)?.state).toBe('refunded');
-    expect(s.fLedger.entries().some((e) => e.kind === 'refund' && e.amount === 1_000_000n)).toBe(true);
+    // However long the wallet stays empty, each attempt is a wait: never a failure, so never abandoned.
+    for (let i = 0; i < 3 * MAX_FAILURES; i++) await expect(uw.issue(id, payment)).rejects.toThrow(RefusedForNow);
+    expect(uw.status(id)).toBe('pending');
+    await uw.refund!(id);
+    expect(refunds).toEqual([]);
+    expect(loadService(s.fStore, id)?.state).toBe('bonded');
+    // The worker, not the underwriter, reports a long wait (test/warranty.test.ts).
+    expect(warnings).toEqual([]);
   });
 
   it('claims credited payouts held in the contract via claimFor', async () => {

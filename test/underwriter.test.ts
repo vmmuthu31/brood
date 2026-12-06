@@ -213,10 +213,13 @@ function fakeChain(o: ChainOptions = {}) {
 let txCount = 0;
 const newTxId = (account: string) => `${account}@1700000000.${String(++txCount).padStart(9, '0')}`;
 
-function makeUnderwriter(c: ReturnType<typeof fakeChain>, now = () => NOW, ids = newTxId): Underwriter {
+function makeUnderwriter(
+  c: ReturnType<typeof fakeChain>, now = () => NOW, ids = newTxId,
+  extra: { refundActivation?: (txId: string, to: string, amount: bigint) => Promise<void>; report?: (m: string) => void } = {},
+): Underwriter {
   return underwriter({
     store: uwStore, ledger: uwLedger, vaultLedger, outbox, vault: c.vault, payPremium: c.payPremium,
-    foundryStore, foundryLedger, foundryId: FOUNDRY, underwriterId: UW, now, newTxId: ids,
+    foundryStore, foundryLedger, foundryId: FOUNDRY, underwriterId: UW, now, newTxId: ids, ...extra,
   });
 }
 
@@ -709,6 +712,137 @@ describe('underwriter', () => {
     expect(c.payPremium).toHaveBeenCalledTimes(1);
     expect(c.chain.issues).toHaveLength(1);
   });
+
+  it('waits on an empty wallet for as long as it lasts, never counting it as a failure', async () => {
+    const c = fakeChain();
+    const reports: string[] = [];
+    const uw = makeUnderwriter(c, () => NOW, newTxId, { report: (m) => reports.push(m) });
+    const id = bonded();
+    await paid(uw, id);
+    c.chain.transferStatus = 'INSUFFICIENT_PAYER_BALANCE';
+    for (let n = 1; n <= 3 * MAX_FAILURES; n++) {
+      const error = await uw.issue(id, payment()).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RefusedForNow);
+      expect((error as RefusedForNow).status).toBe('INSUFFICIENT_PAYER_BALANCE');
+    }
+    expect(failures(id)).toEqual([]);
+    expect(uw.status(id)).toBe('pending');
+    // Reporting a wait is the worker's job, throttled there.
+    expect(reports).toEqual([]);
+    c.chain.transferStatus = undefined;
+    await uw.issue(id, payment());
+    expect(stateOf(id)).toBe('alive');
+  });
+});
+
+describe('refund of an abandoned cover', () => {
+  /** A cover given up after MAX_FAILURES reverted issues, its premium paid and its activation booked. */
+  async function abandoned(c: ReturnType<typeof fakeChain>, uw: Underwriter): Promise<string> {
+    const id = bonded();
+    foundryLedger.record({ txId: payment().txId, serviceId: id, direction: 'in', kind: 'activation', counterparty: BUYER, amount: FEE });
+    c.chain.issueFault = 'reject';
+    await expect(sell(uw, id)).rejects.toThrow('refused');
+    for (let n = 2; n < MAX_FAILURES; n++) await expect(uw.issue(id, payment())).rejects.toThrow('refused');
+    await expect(uw.issue(id, payment())).rejects.toThrow(CoverAbandoned);
+    c.chain.issueFault = undefined;
+    return id;
+  }
+  const refunds = (c: ReturnType<typeof fakeChain>) => c.chain.transfers.filter((t) => t.to === BUYER);
+
+  it('pays the activation fee back once, from the Foundry, and books it against revenue', async () => {
+    const c = fakeChain();
+    const uw = makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium });
+    const id = await abandoned(c, uw);
+    await uw.refund!(id);
+    const [sent] = refunds(c);
+    expect(refunds(c)).toEqual([{ txId: expect.stringMatching(/^0\.0\.100@/), to: BUYER, amount: FEE }]);
+    expect(foundryLedger.entries().filter((e) => e.kind === 'refund')).toEqual([
+      { txId: sent!.txId, serviceId: id, direction: 'out', kind: 'refund', counterparty: BUYER, amount: FEE, internal: false },
+    ]);
+    // The fee was given back, so it is no revenue; the premium paid for a cover never issued stays a cost.
+    expect(foundryLedger.books()).toMatchObject({ externalRevenue: 0n, externalCosts: 0n, internalCosts: PREMIUM, netMargin: -PREMIUM });
+    // Nothing of it is in the Underwriter's or the vault's ledger.
+    expect(uwLedger.entries().map((e) => e.kind)).toEqual(['premium']);
+    expect(vaultLedger.entries()).toEqual([]);
+    expect(actions(uwStore, id).at(-1)).toBe('refund');
+    expect(stateOf(id)).toBe('refunded');
+    const moved = foundryStore.all(id).findLast((e) => e.to === 'refunded')!.data as Record<string, unknown>;
+    expect(moved).toMatchObject({ reason: 'cover_abandoned', refundTxId: sent!.txId, failures: [expect.any(String)] });
+    await uw.refund!(id);
+    expect(refunds(c)).toHaveLength(1);
+  });
+
+  it('recovers a refund sent before a crash without sending it again', async () => {
+    const c = fakeChain();
+    const uw = makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium });
+    const id = await abandoned(c, uw);
+    c.chain.transferFault = 'throw-after';
+    await expect(uw.refund!(id)).rejects.toThrow('connection reset');
+    // A restart: a new underwriter on the same stores and outbox.
+    const again = makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium });
+    await again.refund!(id);
+    expect(refunds(c)).toHaveLength(1);
+    expect(foundryLedger.entries().filter((e) => e.kind === 'refund')).toHaveLength(1);
+    expect(stateOf(id)).toBe('refunded');
+  });
+
+  it('waits on an unknown outcome, sending nothing more', async () => {
+    const c = fakeChain();
+    const uw = makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium });
+    const id = await abandoned(c, uw);
+    c.chain.transferFault = 'throw-before';
+    await expect(uw.refund!(id)).rejects.toThrow('connection reset');
+    await expect(makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium }).refund!(id)).rejects.toThrow(NeedsReview);
+    expect(c.payPremium.mock.calls.filter(([, to]) => to === BUYER)).toHaveLength(1);
+    expect(stateOf(id)).toBe('bonded');
+  });
+
+  it('sends a refused refund again under a new id, and gives up after MAX_FAILURES', async () => {
+    const c = fakeChain();
+    const reports: string[] = [];
+    const uw = makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium, report: (m) => reports.push(m) });
+    const id = await abandoned(c, uw);
+    const tries = () => c.payPremium.mock.calls.filter(([, to]) => to === BUYER).map(([txId]) => txId);
+    c.chain.transferStatus = 'INVALID_ACCOUNT_ID';
+    for (let n = 1; n < MAX_FAILURES; n++) await expect(uw.refund!(id)).rejects.toThrow('INVALID_ACCOUNT_ID');
+    expect(reports).toEqual([]);
+    // The last refusal gives the refund up: reported, not thrown.
+    await uw.refund!(id);
+    expect(new Set(tries()).size).toBe(MAX_FAILURES);
+    expect(reports.filter((m) => m.includes('refund'))).toHaveLength(1);
+    // Given up: nothing more is sent, nothing more is reported.
+    await uw.refund!(id);
+    await uw.refund!(id);
+    expect(tries()).toHaveLength(MAX_FAILURES);
+    expect(reports.filter((m) => m.includes('refund'))).toHaveLength(1);
+    expect(foundryLedger.entries().filter((e) => e.kind === 'refund')).toEqual([]);
+    expect(stateOf(id)).toBe('bonded');
+  });
+
+  it('waits, counting nothing, while the Foundry cannot pay, then refunds under a new id', async () => {
+    const c = fakeChain();
+    const uw = makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium });
+    const id = await abandoned(c, uw);
+    c.chain.transferStatus = 'INSUFFICIENT_PAYER_BALANCE';
+    for (let n = 1; n <= MAX_FAILURES + 1; n++) {
+      const error = await uw.refund!(id).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RefusedForNow);
+      expect((error as RefusedForNow).status).toBe('INSUFFICIENT_PAYER_BALANCE');
+    }
+    c.chain.transferStatus = undefined;
+    await uw.refund!(id);
+    expect(refunds(c)).toHaveLength(1);
+    expect(stateOf(id)).toBe('refunded');
+  });
+
+  it('refunds nothing for a service the operator activated by hand', async () => {
+    const c = fakeChain();
+    const uw = makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium });
+    const id = await abandoned(c, uw);
+    transition(foundryStore, id, 'alive', meta());
+    await uw.refund!(id);
+    expect(refunds(c)).toEqual([]);
+  });
 });
 
 // The activate route with an underwriter.
@@ -770,6 +904,8 @@ describe('activation with a warranty', () => {
     const { json } = await g.send('POST', '/requests', {}, body);
     const quoted = foundryStore.all(json.id).find((e) => e.to === 'quoted')!.data as { premium: string };
     expect(quoted.premium).toBe(PREMIUM.toString());
+    // What the cover is worth: the USD value of the fee, up to the cap, when it is issued.
+    expect(json).toMatchObject({ coverTinybars: FEE.toString(), coverageCapTinybars: E8.toString(), coverage: expect.stringContaining('USD value') });
   });
 
   it('activates once the cover is on chain', async () => {

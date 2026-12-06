@@ -65,12 +65,18 @@ describe('books', () => {
     expect(l.books()).toEqual({ ...ZERO, capital: 7n });
   });
 
+  it('counts a refund to an outsider against revenue, not as a cost', () => {
+    l.record(inbound(OUTSIDER, 300n, 't1'));
+    l.record(entry({ direction: 'out', kind: 'refund', counterparty: OUTSIDER, amount: 300n, txId: 't2' }));
+    expect(l.books()).toEqual(ZERO);
+  });
+
   it('deducts payments to our own meter', () => {
     l.record(outbound(METER, 40n));
     expect(l.books()).toMatchObject({ internalCosts: 40n, externalCosts: 0n, netMargin: -40n });
   });
 
-  it('counts every outflow as a cost, whatever its kind', () => {
+  it('counts every other outflow as a cost, whatever its kind', () => {
     l.record(entry({ direction: 'out', kind: 'fee', amount: 3n, txId: 'a' }));
     l.record(entry({ direction: 'out', kind: 'capital', counterparty: METER, amount: 5n, txId: 'b' }));
     expect(l.books()).toEqual({ ...ZERO, externalCosts: 3n, internalCosts: 5n, netMargin: -8n });

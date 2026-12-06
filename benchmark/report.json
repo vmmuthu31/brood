@@ -1,17 +1,17 @@
 {
   "mode": "offline",
   "modeNote": "OFFLINE: hand-written reference and mutant services judged by the examiner against synthetic fixtures; impossible and hostile requests go through the full pipeline with a scripted model. No real model, no network, no money. It measures the examiner, not the model.",
-  "generatedAt": "2026-12-05T16:37:59.650Z",
+  "generatedAt": "2026-12-06T03:03:37.355Z",
   "manifestHash": "9d2e1e68a269ff9ec69ba2f5e7b4931b460389d2b012e6614d906bdf473ca388",
-  "codeHash": "a53950447388264985683f0dfddfd676d2af6ed4bb35fae91d6e28d3d32d85e7",
+  "codeHash": "7ce17dd2651a35b457181ad47377ecff4f1f67b278f43cf96613d9f16584712d",
   "blindSpotsHash": "321417144ce713192b358bf1890daef0c2b53a6a3de0942420b92e56ec22295c",
   "registration": {
     "status": "registered locally only (no HCS anchor)",
     "hash": "9d2e1e68a269ff9ec69ba2f5e7b4931b460389d2b012e6614d906bdf473ca388",
-    "codeHash": "a53950447388264985683f0dfddfd676d2af6ed4bb35fae91d6e28d3d32d85e7",
+    "codeHash": "7ce17dd2651a35b457181ad47377ecff4f1f67b278f43cf96613d9f16584712d",
     "blindSpotsHash": "321417144ce713192b358bf1890daef0c2b53a6a3de0942420b92e56ec22295c",
-    "registeredAt": "2026-12-05T16:37:58.581Z",
-    "commit": "67de6cc29fe13756c50ee92cc7d7c155e5ee7cc2"
+    "registeredAt": "2026-12-06T03:03:36.509Z",
+    "commit": "fe318a61e557cb3fe24f9d72811ff1c1bce24576"
   },
   "unregistered": false,
   "counts": {

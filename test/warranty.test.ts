@@ -113,6 +113,13 @@ function fakeChain(o: { balance?: bigint } = {}) {
     prechecks: 0,
     /** Consensus time of each issue, unless overridden. */
     issueTimes: new Map<string, number>(),
+    /** Every premium or refund transfer is refused with this status while set. */
+    transferStatus: undefined as string | undefined,
+    /** Transfers from the Foundry that landed. */
+    transfers: [] as { txId: string; to: string; amount: bigint }[],
+    /** Every claimFor call, landed or not. */
+    claims: [] as string[],
+    claimFault: undefined as undefined | 'throw-after',
   };
   const nowS = () => Math.floor(clock / 1000);
   // The feed is fresh unless it is stale: then reads revert, as the vault's do.
@@ -228,10 +235,34 @@ function fakeChain(o: { balance?: bigint } = {}) {
       return chain.issueTimes.get(txId);
     },
   };
-  const payPremium = async (txId: string) => {
+  /** claimFor and owed, as WarrantyVault has them; added by tests that use them. */
+  const claiming: Pick<Vault, 'claimFor' | 'owed'> = {
+    async claimFor(txId, beneficiary) {
+      if (txs.has(txId)) throw new Error(`transaction id ${txId} sent twice`);
+      chain.claims.push(txId);
+      if (chain.owed === 0n) return revert(txId, 'NothingOwed');
+      sent.push({ txId, to: beneficiary, amount: chain.owed });
+      chain.owed = 0n;
+      txs.set(txId, 'success');
+      if (chain.claimFault === 'throw-after') {
+        chain.claimFault = undefined;
+        throw new Error('connection reset');
+      }
+      return { txId };
+    },
+    async owed() {
+      return chain.owed;
+    },
+  };
+  const payPremium = async (txId: string, to: string, amount: bigint) => {
+    if (chain.transferStatus !== undefined) {
+      txs.set(txId, 'failed');
+      throw new SubmitError(`transfer failed: ${chain.transferStatus}`, true, chain.transferStatus);
+    }
+    chain.transfers.push({ txId, to, amount });
     txs.set(txId, 'success');
   };
-  return { chain, vault, payPremium };
+  return { chain, vault, payPremium, claiming };
 }
 
 let txCount = 0;
@@ -276,14 +307,16 @@ function source() {
 
 const noFresh = (async () => new Response('{}', { status: 503 })) as typeof fetch;
 
-function world(o: { balance?: bigint; e?: Exam } = {}) {
+function world(o: { balance?: bigint; e?: Exam; claims?: boolean } = {}) {
   const c = fakeChain(o);
+  if (o.claims) Object.assign(c.vault, c.claiming);
   const src = source();
   const signer = breachSigner(PrivateKey.generateECDSA());
   const reports: string[] = [];
   const uw: Underwriter = underwriter({
     store: uwStore, ledger: uwLedger, vaultLedger, outbox, vault: c.vault, payPremium: c.payPremium,
     foundryStore, foundryLedger, foundryId: FOUNDRY, underwriterId: UW, now: () => clock, newTxId,
+    refundActivation: c.payPremium, report: (m) => reports.push(m),
   });
   const deps = (): WarrantyDeps => ({
     foundryStore, foundryId: FOUNDRY, store: uwStore, underwriterId: UW, underwriter: uw, vault: c.vault, vaultLedger, outbox,
@@ -935,4 +968,108 @@ describe('warranty worker', () => {
     expect(w.src.s.calls).toBe(4); // pinned and live, twice each
   });
 
+});
+
+describe('waiting covers, refunds and claims', () => {
+  /** A paid activation whose cover is not issued yet. */
+  async function paidFor(w: ReturnType<typeof world>): Promise<string> {
+    const id = bonded();
+    expect(await w.uw.reserve(loadService(foundryStore, id)!)).toBe(true);
+    recordActivationPaid(foundryStore, FOUNDRY, id, payment());
+    return id;
+  }
+  const waitReports = (w: ReturnType<typeof world>) => w.reports.filter((m) => m.includes('waiting'));
+
+  it('reports a waiting cover after 5 waits, naming the status, then at most once an hour', async () => {
+    const w = world();
+    const id = await paidFor(w);
+    w.chain.transferStatus = 'INSUFFICIENT_PAYER_BALANCE';
+    for (let n = 1; n <= 4; n++) await w.tick(T0 + n * 60_000);
+    expect(waitReports(w)).toEqual([]);
+    await w.tick(T0 + 5 * 60_000);
+    expect(waitReports(w)).toHaveLength(1);
+    expect(waitReports(w)[0]).toContain(id);
+    expect(waitReports(w)[0]).toContain('INSUFFICIENT_PAYER_BALANCE');
+    await w.tick(T0 + 6 * 60_000);
+    expect(waitReports(w)).toHaveLength(1);
+    await w.tick(T0 + 5 * 60_000 + 3_600_000);
+    expect(waitReports(w)).toHaveLength(2);
+    expect(w.reports).toEqual(waitReports(w));
+    // The wallet is topped up: the cover is issued, and a later wait counts from zero.
+    w.chain.transferStatus = undefined;
+    await w.tick(T0 + 5 * 60_000 + 3_660_000);
+    expect(stateOf(id)).toBe('alive');
+  });
+
+  it('refunds an abandoned cover in its own step, once', async () => {
+    const w = world();
+    const id = await paidFor(w);
+    w.chain.transferStatus = 'INVALID_ACCOUNT_ID'; // every premium refused: the cover is given up
+    for (let n = 1; n <= 3; n++) await w.tick(T0 + n * 60_000);
+    expect(w.uw.status(id)).toBe('abandoned');
+    w.chain.transferStatus = undefined;
+    await w.tick(T0 + 4 * 60_000);
+    await w.tick(T0 + 5 * 60_000);
+    expect(w.chain.transfers).toEqual([{ txId: expect.stringMatching(/^0\.0\.100@/), to: BUYER, amount: FEE }]);
+    expect(foundryLedger.entries().map((e) => e.kind)).toEqual(['refund']);
+    expect(stateOf(id)).toBe('refunded');
+  });
+
+  it('claims a credited payout once and books what the claim moved in the vault ledger', async () => {
+    const w = world({ claims: true });
+    const id = await sold(w);
+    w.src.s.pinned['0.0.1001'] = 42;
+    await w.tick(T0 + 1000);
+    w.chain.payoutFault = 'credit';
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS);
+    expect(w.chain.claims).toHaveLength(1);
+    const claimTx = w.chain.claims[0]!;
+    expect(w.sent).toEqual([{ txId: claimTx, to: BUYER_EVM, amount: FULL }]);
+    expect(payoutEntries()).toEqual([
+      { txId: claimTx, serviceId: id, direction: 'out', kind: 'payout', counterparty: BUYER, amount: FULL, internal: false },
+    ]);
+    expect(actionsOf(id)).toEqual(['reserve', 'premium', 'issue', 'payout', 'claim']);
+    for (let t = 1; t <= 3; t++) await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + t * RETEST_INTERVAL_MS);
+    expect(w.chain.claims).toHaveLength(1);
+    expect(payoutEntries()).toHaveLength(1);
+    expect(w.reports).toEqual([]);
+  });
+
+  it('books a claim sent before a crash, though nothing is owed any more, and never sends it again', async () => {
+    const w = world({ claims: true });
+    const id = await sold(w);
+    w.src.s.pinned['0.0.1001'] = 42;
+    await w.tick(T0 + 1000);
+    w.chain.payoutFault = 'credit';
+    w.chain.claimFault = 'throw-after';
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS);
+    expect(w.chain.claims).toHaveLength(1);
+    expect(w.chain.owed).toBe(0n);
+    for (let t = 1; t <= 3; t++) await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + t * RETEST_INTERVAL_MS);
+    expect(w.chain.claims).toHaveLength(1);
+    expect(payoutEntries()).toEqual([
+      { txId: w.chain.claims[0], serviceId: id, direction: 'out', kind: 'payout', counterparty: BUYER, amount: FULL, internal: false },
+    ]);
+    expect(stateOf(id)).toBe('retired');
+  });
+
+  it('sends no claim when the credit was already collected, and says so once', async () => {
+    const w = world({ claims: true });
+    const id = await sold(w);
+    w.src.s.pinned['0.0.1001'] = 42;
+    await w.tick(T0 + 1000);
+    w.chain.payoutFault = 'credit';
+    const owed = w.vault.owed!;
+    // The beneficiary calls claim() itself just before the worker looks.
+    w.vault.owed = async () => {
+      w.chain.owed = 0n;
+      return owed(BUYER_EVM);
+    };
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS);
+    for (let t = 1; t <= 3; t++) await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + t * RETEST_INTERVAL_MS);
+    expect(w.chain.claims).toEqual([]);
+    expect(payoutEntries()).toEqual([]);
+    expect(w.reports.filter((m) => m.includes(id))).toHaveLength(1);
+    expect(stateOf(id)).toBe('retired');
+  });
 });

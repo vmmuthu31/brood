@@ -25,8 +25,6 @@ export const MAX_FAILURES = 3;
 export const ISSUE_SETTLE_MS = 5 * 60_000;
 /** Calls on which a reverted cover's reason is looked for before the revert is counted as a failure. */
 export const MAX_REASON_READS = 5;
-/** Consecutive INSUFFICIENT_PAYER_BALANCE waits before treating an empty wallet as a failure. */
-export const MAX_WALLET_WAITS = 5;
 /** Refusals at precheck that time can cure: the id's validity passed, or the payer was short. */
 const WAIT_STATUSES = new Set(['TRANSACTION_EXPIRED', 'INSUFFICIENT_PAYER_BALANCE']);
 /** Vault reverts that time can cure: a stale or bad price, or not enough free collateral. */
@@ -63,7 +61,10 @@ export interface Cover {
 /** none: no activation paid. pending: paid, cover not yet issued. issued: cover on chain. abandoned: given up. */
 export type CoverStatus = 'none' | 'pending' | 'issued' | 'abandoned';
 
-/** The cover was given up after MAX_FAILURES attempts. The service stays bonded; nothing is refunded. */
+/**
+ * The cover was given up after MAX_FAILURES attempts. The service stays bonded until its activation fee is
+ * refunded (refund), if a refund sender is wired.
+ */
 export class CoverAbandoned extends Error {
   override name = 'CoverAbandoned';
 }
@@ -85,6 +86,13 @@ export class PremiumAboveFee extends NoRoom {
  */
 export class RefusedForNow extends NoRoom {
   override name = 'RefusedForNow';
+  /** The status the send was refused with, if one is known. */
+  readonly status: string | undefined;
+
+  constructor(message: string, status?: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 /** The vault's price is missing, not positive or too old. Nothing was sent; try again later. */
@@ -110,7 +118,12 @@ export interface Underwriter {
   coverOf(serviceId: string): Cover | undefined;
   /** Paid activations whose cover is neither issued nor given up, or whose service is not yet alive. */
   pending(): { serviceId: string; payment: Payment }[];
-  /** Refunds the buyer's activation fee when a cover was abandoned and a refund sender is wired. */
+  /**
+   * Pays the buyer's activation fee back, once, from the Foundry, when the cover was given up and the service is
+   * still bonded; then moves it to refunded. Resumable like issue. Throws RefusedForNow while the refund waits
+   * (an empty wallet, an expired id), and an Error when an attempt was refused for good; after MAX_FAILURES of
+   * those it reports once and sends nothing more. Present only when a refund sender is wired.
+   */
   refund?(serviceId: string): Promise<void>;
 }
 
@@ -124,7 +137,10 @@ export interface UnderwriterDeps {
   vault: Vault;
   /** Sends amount tinybars from the Foundry to `to` in the transaction txId, under the Submit rules. */
   payPremium: (txId: string, to: string, amount: bigint) => Promise<void>;
-  /** Optional sender to refund a buyer's activation fee when a cover is abandoned. */
+  /**
+   * Sends amount tinybars from the Foundry to `to` in the transaction txId, under the Submit rules: the refund of
+   * an abandoned cover's activation fee. Without it nothing is refunded.
+   */
   refundActivation?: (txId: string, to: string, amount: bigint) => Promise<void>;
   foundryStore: EventStore;
   foundryLedger: Ledger;
@@ -347,15 +363,7 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
   const refusal = async (serviceId: string, what: 'premium' | 'issue', n: number, txId: string, status: string): Promise<'wait' | 'fail'> => {
     if (find(serviceId, `wait:${what}:${n}`) !== undefined) return 'wait';
     if (find(serviceId, `fail:${what}:${n}`) !== undefined) return 'fail';
-    if (status === 'INSUFFICIENT_PAYER_BALANCE') {
-      const wallet = what === 'premium' ? foundryId : underwriterId;
-      const walletWaits = store.all(serviceId).filter(
-        (e) => e.id.startsWith(noteId(serviceId, `wait:${what}:`)) && dataOf(e)?.walletEmpty === true,
-      ).length;
-      report(`wallet ${wallet} has insufficient HBAR balance for ${what} of ${serviceId} (attempt ${walletWaits + 1}/${MAX_WALLET_WAITS}); top up to resume`);
-      if (walletWaits + 1 >= MAX_WALLET_WAITS) return 'fail';
-      return 'wait';
-    }
+    // An empty wallet is waited out however long it lasts; the warranty worker reports a long wait.
     if (WAIT_STATUSES.has(status)) return 'wait';
     // A premium is a plain transfer: it has no revert to read.
     if (what !== 'issue' || (status !== 'CONTRACT_REVERT_EXECUTED' && status !== 'failed')) return 'fail';
@@ -369,7 +377,7 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
       if (reason === undefined) {
         note(serviceId, { txId }, noteId(serviceId, `reason-try:${what}:${n}:${tries + 1}`));
         if (tries + 1 >= MAX_REASON_READS) return 'fail';
-        throw new RefusedForNow(`the ${what} for ${serviceId} was refused and why is not known yet; try again later`);
+        throw new RefusedForNow(`the ${what} for ${serviceId} was refused (${status}) and why is not known yet; try again later`, status);
       }
       // null: the mirror node shows the result but names no error.
       reason = reason ?? 'unreadable';
@@ -390,7 +398,7 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
         { ...refusedFor, reason: `${what} refused for now (${status})`, ...(status === 'INSUFFICIENT_PAYER_BALANCE' && { walletEmpty: true }) },
         noteId(serviceId, `wait:${what}:${n}`),
       );
-      if (sent) throw new RefusedForNow(`${label} was refused for now (${status}); try again later`);
+      if (sent) throw new RefusedForNow(`${label} was refused for now (${status}); try again later`, status);
       return;
     }
     failed(serviceId, noteId(serviceId, `fail:${what}:${n}`), { ...refusedFor, reason: what === 'premium' ? 'premium transfer failed' : 'cover issue failed' });
@@ -520,6 +528,80 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
     }
   };
 
+  /**
+   * The refund of an abandoned cover. Attempt n is sent under a transaction id saved before the send; a new
+   * attempt is made only once the last one can never land: refused, or found failed by txStatus, which works
+   * for a plain transfer as for a contract call. The refund, its booking and the move to refunded are each
+   * done at most once, so a call after a crash between them finishes what is left.
+   */
+  const refund = async (serviceId: string, send: NonNullable<UnderwriterDeps['refundActivation']>): Promise<void> => {
+    if (status(serviceId) !== 'abandoned') return;
+    const payment = activationPaidOf(foundryStore, serviceId);
+    if (payment === undefined) return;
+    let done = find(serviceId, 'refund');
+    if (done === undefined) {
+      // Activated by hand, or refunded already: nothing to give back.
+      if (loadService(foundryStore, serviceId)?.state !== 'bonded') return;
+      if (find(serviceId, 'refund-stopped') !== undefined) return;
+      for (let n = 1; done === undefined; n++) {
+        if (find(serviceId, `refund-fail:${n}`) !== undefined || find(serviceId, `refund-wait:${n}`) !== undefined) continue;
+        // Attempt 1 keeps the keys of the first version of this code, so a refund it sent is recovered, not repeated.
+        const key = n === 1 ? `uw:${serviceId}:refund` : `uw:${serviceId}:refund:${n}`;
+        const plan = async () => ({ txId: newTxId(foundryId) });
+        const { txId } = await outbox.run(`${key}:plan`, plan, plan);
+        let sent = false;
+        const outcome = await outbox.run<{ ok: boolean; status?: string }>(
+          key,
+          async () => {
+            sent = true;
+            try {
+              await send(txId, payment.payer, payment.amount);
+              return { ok: true };
+            } catch (error) {
+              if (error instanceof SubmitError && error.rejected) return { ok: false, status: error.status ?? 'rejected' };
+              throw error;
+            }
+          },
+          async () => {
+            const s = await vault.txStatus(txId);
+            return s === 'unknown' ? null : s === 'success' ? { ok: true } : { ok: false, status: 'failed' };
+          },
+        );
+        if (outcome.ok) {
+          note(serviceId, {
+            underwriting: underwriting('refund', { txId }), to: payment.payer, amount: payment.amount.toString(),
+          }, noteId(serviceId, 'refund'));
+          done = find(serviceId, 'refund');
+          break;
+        }
+        const why = outcome.status ?? 'failed';
+        if (WAIT_STATUSES.has(why)) {
+          note(serviceId, { refused: 'refund', txId, status: why }, noteId(serviceId, `refund-wait:${n}`));
+          if (sent) throw new RefusedForNow(`the refund for ${serviceId} was refused for now (${why}); try again later`, why);
+          continue;
+        }
+        note(serviceId, { refused: 'refund', txId, status: why }, noteId(serviceId, `refund-fail:${n}`));
+        const fails = store.all(serviceId).filter((e) => e.id.startsWith(noteId(serviceId, 'refund-fail:'))).length;
+        if (fails >= MAX_FAILURES) {
+          if (note(serviceId, { reason: `refund refused ${fails} times` }, noteId(serviceId, 'refund-stopped'))) {
+            report(`the refund of ${payment.amount} tinybars to ${payment.payer} for ${serviceId} was refused ${fails} times (last: ${why}); none is sent any more, refund it by hand`);
+          }
+          return;
+        }
+        if (sent) throw new Error(`the refund for ${serviceId} was refused (${why}); try again later`);
+      }
+    }
+    const txId = dataOf(done!).underwriting.txId as string;
+    // A refund gives back an outsider's payment: the Foundry's books count it against revenue.
+    foundryLedger.record({ txId, serviceId, direction: 'out', kind: 'refund', counterparty: payment.payer, amount: payment.amount });
+    if (loadService(foundryStore, serviceId)?.state === 'bonded' && !foundryStore.all(serviceId).some((e) => e.id === `${serviceId}:refunded`)) {
+      const data = { reason: 'cover_abandoned', failures: ['the warranty cover could not be issued'], refundTxId: txId };
+      transition(foundryStore, serviceId, 'refunded', {
+        id: `${serviceId}:refunded`, actor: foundryId, inputHash: hashOf(data), outputHash: hashOf(data), cost: 0n, data,
+      });
+    }
+  };
+
   const issueOnce = async (serviceId: string, payment: Payment): Promise<void> => {
     if (status(serviceId) === 'abandoned') return;
     const service = loadService(foundryStore, serviceId);
@@ -619,44 +701,6 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
       return out;
     },
 
-    async refund(serviceId) {
-      if (o.refundActivation === undefined || status(serviceId) !== 'abandoned') return;
-      if (find(serviceId, 'refund') !== undefined) return;
-      const service = loadService(foundryStore, serviceId);
-      if (service === undefined || service.state !== 'bonded') return;
-      const payment = activationPaidOf(foundryStore, serviceId);
-      if (payment === undefined) return;
-      const key = `uw:${serviceId}:refund`;
-      const plan = async () => ({ txId: newTxId(foundryId) });
-      const { txId } = await outbox.run(`${key}:plan`, plan, plan);
-      const outcome = await outbox.run<{ ok: boolean; status?: string }>(
-        key,
-        async () => {
-          try {
-            await o.refundActivation!(txId, payment.payer, payment.amount);
-            return { ok: true };
-          } catch (error) {
-            if (error instanceof SubmitError && error.rejected) return { ok: false, status: error.status ?? 'rejected' };
-            throw error;
-          }
-        },
-        async () => {
-          const s = await vault.txStatus(txId);
-          return s === 'unknown' ? null : { ok: s === 'success' };
-        },
-      );
-      if (!outcome.ok) {
-        report(`refund for abandoned cover of ${serviceId} was refused (${outcome.status ?? 'failed'})`);
-        return;
-      }
-      foundryLedger.record({ txId, serviceId, direction: 'out', kind: 'refund', counterparty: payment.payer, amount: payment.amount });
-      note(serviceId, { underwriting: underwriting('refund', { txId }), to: payment.payer, amount: payment.amount.toString() }, noteId(serviceId, 'refund'));
-      if (loadService(foundryStore, serviceId)?.state === 'bonded') {
-        const data = { reason: 'cover_abandoned', refundTxId: txId };
-        transition(foundryStore, serviceId, 'refunded', {
-          id: `${serviceId}:refunded`, actor: foundryId, inputHash: hashOf(data), outputHash: hashOf(data), cost: 0n, data,
-        });
-      }
-    },
+    ...(o.refundActivation !== undefined && { refund: (serviceId: string) => refund(serviceId, o.refundActivation!) }),
   };
 }

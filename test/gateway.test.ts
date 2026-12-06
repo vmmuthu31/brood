@@ -216,6 +216,15 @@ describe('POST /requests', () => {
     expect(g.ask).not.toHaveBeenCalled();
   });
 
+  it('promises no warranty cover where no warranty is sold', async () => {
+    const g = await gateway();
+    const res = await g.send('POST', '/requests', requestBody());
+    expect(res.json).not.toHaveProperty('coverTinybars');
+    expect(res.json).not.toHaveProperty('coverageCapTinybars');
+    const read = await g.send('GET', `/requests/${res.json.id}`);
+    expect(read.json).not.toHaveProperty('coverTinybars');
+  });
+
   it('declined quote never calls the model', async () => {
     const g = await gateway();
     const res = await g.send('POST', '/requests', requestBody({ pricePerCall: '9999' }));

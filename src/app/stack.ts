@@ -21,7 +21,6 @@ import { lockDataDir } from './lock.ts';
 import { infer, meterFetch } from '../meter/client.ts';
 import { meterApp } from '../meter/server.ts';
 import { resourceServer } from '../payments/x402-server.ts';
-import { hederaTransfer } from '../payments/transfer.ts';
 import type { Fetcher } from '../sources/fetcher.ts';
 import { type Underwriter, underwriter } from '../underwriter/agent.ts';
 import { breachSigner } from '../vault/breach.ts';
@@ -42,7 +41,10 @@ export interface StackWarranty {
   vault: Vault;
   /** Sends a premium from the Foundry to the Underwriter (hederaTransfer of the Foundry on testnet). */
   payPremium: (txId: string, to: string, amount: bigint) => Promise<void>;
-  /** Optional sender to refund a buyer's activation fee when a cover is abandoned. Defaults to hederaTransfer(foundry). */
+  /**
+   * Sends a refund of an abandoned cover's activation fee from the Foundry to the buyer. Default: payPremium,
+   * which is already a transfer from the Foundry under the Submit rules, so no second key or sender is wired.
+   */
   refundActivation?: (txId: string, to: string, amount: bigint) => Promise<void>;
   /** For the fresh accounts of retests. Default: fetch. */
   mirrorFetch?: typeof fetch;
@@ -202,7 +204,7 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
   if (w !== undefined) {
     const data = openWarrantyData(o.dataDir, [...own, w.underwriterId, w.vault.vaultId]);
     const report = w.report ?? ((m: string) => console.error(`warranty: ${m}`));
-    const refundActivation = w.refundActivation ?? hederaTransfer(foundry.id, foundry.key);
+    const refundActivation = w.refundActivation ?? w.payPremium;
     const uw = underwriter({
       ...data, outbox, vault: w.vault, payPremium: w.payPremium, refundActivation,
       foundryStore: store, foundryLedger: ledger, foundryId: foundry.id, underwriterId: w.underwriterId, now, report,

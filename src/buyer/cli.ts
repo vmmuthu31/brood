@@ -140,9 +140,11 @@ export async function runBuyer(run: BuyerRun): Promise<Purchase> {
   }
   const id = opened.body.id;
   if (typeof id !== 'string' || !SERVICE_ID.test(id)) throw new Error('the gateway gave an unusable service id');
-  const cap = opened.body.coverageCapTinybars ?? MAX_TINYBARS_PER_PAYMENT.toString();
-  const covered = opened.body.coverTinybars ?? activationFee.toString();
-  log(`service ${id} quoted: ${String(quote.reason)} (cover: ${covered} tinybars; 1 HBAR cap: ${cap} tinybars)`);
+  const covered = opened.body.coverTinybars;
+  const cover = typeof covered === 'string'
+    ? `warranty: the USD value of ${covered} tinybars when the cover is issued, capped at ${String(opened.body.coverageCapTinybars)} tinybars`
+    : 'no warranty offered';
+  log(`service ${id} quoted: ${String(quote.reason)} (${cover})`);
 
   await sitExam(id);
 

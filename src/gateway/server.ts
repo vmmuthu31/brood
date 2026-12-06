@@ -219,6 +219,15 @@ export function gatewayApp(deps: GatewayDeps): Express {
     if (service === undefined) res.status(404).json({ error: 'no such service' });
     return service;
   };
+  /**
+   * What a cover would be worth, shown only where covers are sold: the USD value, when it is issued, of the
+   * activation fee up to the cap. Without a warranty nothing is promised.
+   */
+  const coverOffer = (activationFee: bigint) => underwriter === undefined ? {} : {
+    coverTinybars: (activationFee < MAX_COVER_TINYBARS ? activationFee : MAX_COVER_TINYBARS).toString(),
+    coverageCapTinybars: MAX_COVER_TINYBARS.toString(),
+    coverage: 'the USD value of coverTinybars at the HBAR price when the cover is issued, paid in HBAR at the price of the payout',
+  };
   const conflict = (res: Response, { state }: Service, why = `not possible in state ${state}`) => {
     res.status(409).json({ error: why, state });
   };
@@ -239,12 +248,10 @@ export function gatewayApp(deps: GatewayDeps): Express {
     if (!parsed.success) return invalid(res, parsed.error);
     const { id, state, quote } = openRequest(pipeline, parsed.data);
     const { accept, income, cost, reason } = quote;
-    const coverTinybars = parsed.data.activationFee < MAX_COVER_TINYBARS ? parsed.data.activationFee : MAX_COVER_TINYBARS;
     res.status(201).json({
       id, state,
       quote: decimals({ accept, income, cost, reason }),
-      coverageCapTinybars: MAX_COVER_TINYBARS.toString(),
-      coverTinybars: coverTinybars.toString(),
+      ...coverOffer(parsed.data.activationFee),
     });
   });
 
@@ -314,9 +321,11 @@ export function gatewayApp(deps: GatewayDeps): Express {
       if (service === undefined) return;
       if (service.state !== 'bonded') return conflict(res, service);
       if (underwriter !== undefined && activationPaidOf(store, service.id) !== undefined) {
-        const why = underwriter.status(service.id) === 'abandoned'
-          ? 'the activation is already paid, ask the operator to activate the service'
-          : 'cover is being issued';
+        const why = underwriter.status(service.id) !== 'abandoned'
+          ? 'cover is being issued'
+          : underwriter.refund !== undefined
+            ? 'the activation is already paid and its cover could not be issued; the fee is being refunded'
+            : 'the activation is already paid, ask the operator to activate the service';
         return conflict(res, service, why);
       }
       if (underwriter !== undefined && paidWithoutPayer(service.id)) {
@@ -423,10 +432,9 @@ export function gatewayApp(deps: GatewayDeps): Express {
     const service = find(req, res);
     if (service === undefined) return;
     const { id, state, quote, pricePerCall, activationFee } = service;
-    const coverTinybars = activationFee < MAX_COVER_TINYBARS ? activationFee : MAX_COVER_TINYBARS;
     res.json({
-      ...decimals({ id, state, pricePerCall, activationFee, coverTinybars }),
-      coverageCapTinybars: MAX_COVER_TINYBARS.toString(),
+      ...decimals({ id, state, pricePerCall, activationFee }),
+      ...coverOffer(activationFee),
       quote: quote && decimals(quote),
       // The examiner's signature on the latest verdict, and the public key that checks it.
       verdict: signedVerdictOf(store, id),

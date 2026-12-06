@@ -24,7 +24,8 @@ export interface DashboardSnapshot {
     need: string;
     pricePerCall: string;
     activationFee: string;
-    coverTinybars: string;
+    /** Only where covers are sold: the fee up to the cap, whose USD value at issue the cover promises. */
+    coverTinybars?: string;
     verdict?: string;
     coverStatus?: string;
   }>;
@@ -59,9 +60,8 @@ export async function buildDashboardSnapshot(opts: {
         need: s.need,
         pricePerCall: s.pricePerCall.toString(),
         activationFee: s.activationFee.toString(),
-        coverTinybars: cap.toString(),
         ...(v !== undefined && { verdict: v.payload.verdict }),
-        ...(opts.underwriter !== undefined && { coverStatus: opts.underwriter.status(s.id) }),
+        ...(opts.underwriter !== undefined && { coverStatus: opts.underwriter.status(s.id), coverTinybars: cap.toString() }),
       };
     });
 
@@ -173,7 +173,7 @@ async function load() {
     : d.services.map(s =>
       '<tr><td><code>' + s.id.slice(0, 8) + '…</code></td><td><code>' + s.ensName + '</code></td>' +
       '<td><span class="pill">' + s.state + '</span></td><td>' + (s.verdict || '—') + '</td>' +
-      '<td>' + (s.coverStatus || '—') + ' (' + fmt(s.coverTinybars) + ')</td>' +
+      '<td>' + (s.coverStatus ? s.coverStatus + ' (USD value of ' + fmt(s.coverTinybars) + ' at issue)' : '—') + '</td>' +
       '<td>' + fmt(s.pricePerCall) + '</td><td>' + s.need.slice(0, 60) + '</td></tr>'
     ).join('');
 }

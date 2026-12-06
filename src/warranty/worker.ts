@@ -1,4 +1,4 @@
-// The warranty worker. Each tick it finishes covers still being issued, retests every warranted service,
+// The warranty worker. Each tick it finishes covers still being issued, refunds covers given up, retests every warranted service,
 // quarantines one that fails, confirms the failure CONFIRM_DELAY_MS later on the same cases, and then signs
 // the breach and collects the payout from the vault; it expires covers after their grace and retires their
 // services.
@@ -16,7 +16,9 @@ import { NeedsReview, type Outbox } from '../kernel/outbox.ts';
 import { SubmitError, type UnderwritingAction } from '../ledger/hcs.ts';
 import { canonicalTxId, type Ledger } from '../ledger/ledger.ts';
 import type { Fetcher } from '../sources/fetcher.ts';
-import { activationPaidOf, MAX_PRICE_AGE_S, NoRoom, PriceUnavailable, type Underwriter } from '../underwriter/agent.ts';
+import {
+  activationPaidOf, MAX_PRICE_AGE_S, NoRoom, PriceUnavailable, RefusedForNow, type Underwriter,
+} from '../underwriter/agent.ts';
 import { type BreachClaim, coverIdOf, HEDERA_TESTNET_CHAIN_ID, type Hex, type SignedBreach } from '../vault/breach.ts';
 import type { CoverState, Vault } from '../vault/client.ts';
 import {
@@ -37,6 +39,10 @@ const TERMINAL = new Set(['BadBreachTime', 'BadSignature']);
 const WAITS = new Set(['Undercollateralized', 'StalePrice', 'BadPrice']);
 /** Ticks on which a refusal's reason is looked for before it is taken as never having reached consensus. */
 export const MAX_REASON_READS = 5;
+/** Waits in a row (RefusedForNow) after which a cover or refund is reported to the operator. */
+export const WAIT_REPORT_AFTER = 5;
+/** A wait that goes on is reported again at most this often. */
+export const WAIT_REPORT_EVERY_MS = 3_600_000;
 
 export interface WarrantyDeps {
   /** The Foundry's store: where services live and move. */
@@ -69,6 +75,8 @@ class Wait extends Error {
 }
 
 const running = new WeakMap<WarrantyDeps, Promise<void>>();
+/** Waits in a row per cover or refund, and when each was last reported. In memory: a restart counts afresh. */
+const waits = new WeakMap<WarrantyDeps, Map<string, { count: number; reportedAt?: number }>>();
 
 /** One pass over every service. A call while a pass is running shares that pass. */
 export function warrantyTick(deps: WarrantyDeps): Promise<void> {
@@ -83,19 +91,47 @@ export function warrantyTick(deps: WarrantyDeps): Promise<void> {
 async function tick(deps: WarrantyDeps): Promise<void> {
   const { foundryStore, underwriter } = deps;
   const report = deps.report ?? ((m: string) => console.error(`warranty: ${m}`));
+  const clock = deps.now ?? Date.now;
+  let waiting = waits.get(deps);
+  if (waiting === undefined) waits.set(deps, (waiting = new Map()));
+  /** A wait is silent until it has lasted WAIT_REPORT_AFTER tries, then reported at most once an hour. */
+  const waited = (label: string, error: RefusedForNow) => {
+    const w = waiting.get(label) ?? { count: 0 };
+    w.count++;
+    const now = clock();
+    if (w.count >= WAIT_REPORT_AFTER && (w.reportedAt === undefined || now - w.reportedAt >= WAIT_REPORT_EVERY_MS)) {
+      report(`${label} is waiting after ${w.count} tries, refused for now (${error.status ?? 'status not known'}): ${error.message}`);
+      w.reportedAt = now;
+    }
+    waiting.set(label, w);
+  };
   for (const { serviceId, payment } of underwriter.pending()) {
+    const label = `cover of ${serviceId}`;
     try {
       await underwriter.issue(serviceId, payment);
+      waiting.delete(label);
     } catch (error) {
-      if (!(error instanceof NoRoom || error instanceof PriceUnavailable)) report(`cover of ${serviceId}: ${messageOf(error)}`);
+      if (error instanceof RefusedForNow) waited(label, error);
+      else if (!(error instanceof NoRoom || error instanceof PriceUnavailable)) report(`${label}: ${messageOf(error)}`);
     }
   }
   const ids = [...new Set(foundryStore.all().map((e) => e.serviceId))];
+  // Refunds are their own step: one that waits or fails holds back nothing else.
+  if (underwriter.refund !== undefined) {
+    for (const id of ids) {
+      if (underwriter.status(id) !== 'abandoned') continue;
+      const label = `refund of ${id}`;
+      try {
+        await underwriter.refund(id);
+        waiting.delete(label);
+      } catch (error) {
+        if (error instanceof RefusedForNow) waited(label, error);
+        else if (!(error instanceof NeedsReview)) report(`${label}: ${messageOf(error)}`);
+      }
+    }
+  }
   for (const id of ids) {
     try {
-      if (underwriter.status(id) === 'abandoned') {
-        await underwriter.refund?.(id);
-      }
       await serviceTick(deps, id, report);
     } catch (error) {
       if (error instanceof Wait || error instanceof NeedsReview) continue;
@@ -125,9 +161,13 @@ async function serviceTick(deps: WarrantyDeps, id: string, report: (m: string) =
   const newTxId = deps.newTxId ?? defaultTxId;
   const clock = deps.now ?? Date.now;
   const service = loadService(foundryStore, id);
-  if (service === undefined || !['alive', 'quarantined', 'settled'].includes(service.state)) return;
+  if (service === undefined) return;
   const cover = underwriter.coverOf(id);
   if (cover === undefined) return; // not warranted
+  // Claims of credited payouts are settled in any state, retired included: a claim may be in flight.
+  const active = ['alive', 'quarantined', 'settled'].includes(service.state);
+  const claimable = store.all(id).some((e) => /:wr:payout:\d+$/.test(e.id));
+  if (!active && !claimable) return;
   const paid = activationPaidOf(foundryStore, id);
   const coverId = coverIdOf(id);
   // One time for this service's decisions; retests and price checks read the clock again when they run.
@@ -190,7 +230,7 @@ async function serviceTick(deps: WarrantyDeps, id: string, report: (m: string) =
   };
 
   // Once, so the cover's record says what its retests can and cannot see.
-  if (!has(store, noteId('cover'))) {
+  if (active && !has(store, noteId('cover'))) {
     note('cover', {
       cover: { coverId, expiry: cover.expiry, txId: cover.txId },
       retests: checksBeyondSchema(service.exam) ? 'schema, determinism, rules and cross-checks' : 'schema and determinism only',
@@ -337,17 +377,38 @@ async function serviceTick(deps: WarrantyDeps, id: string, report: (m: string) =
     return true;
   };
 
-  /** Claims any payout credited to `owed[beneficiary]` in the vault. */
+  /**
+   * Claims, once, the payout n credited to owed[beneficiary] in the vault, with claimFor, and books in the vault
+   * ledger what the claim moves: all that is owed to the beneficiary when it is sent, which may include credits
+   * of its other covers. owed is read only before the claim may be in flight; after that it is only recovered
+   * by its transaction id, since a claim that landed leaves nothing owed. If nothing is owed any more (the
+   * beneficiary called claim, or an earlier claimFor took this credit too), that is noted and reported once.
+   */
   const claimCredited = async (n: number, beneficiary: Hex, credited: bigint): Promise<void> => {
     if (credited <= 0n || vault.claimFor === undefined || paid === undefined) return;
     if (has(store, noteId(`claim:${n}`)) || has(store, noteId(`claim-fail:${n}`))) return;
-    if (vault.owed !== undefined) {
-      const owedNow = await vault.owed(beneficiary).catch(() => credited);
-      if (owedNow === 0n) return;
+    // Attempt k of this claim; a new one only after the last was refused for now, so it can never land.
+    let k = 1;
+    while (has(store, noteId(`claim-wait:${n}:${k}`))) k++;
+    const tag = k === 1 ? `${n}` : `${n}:${k}`;
+    const key = `wr:${id}:claim:${tag}`;
+    let sending = find(`claim-sending:${tag}`);
+    if (sending === undefined) {
+      const owedNow = vault.owed === undefined ? credited : await vault.owed(beneficiary).catch(() => undefined);
+      // Unreadable: nothing is sent this tick.
+      if (owedNow === undefined) throw new Wait('what the vault owes the beneficiary could not be read');
+      if (owedNow === 0n) {
+        once(`claim:${n}`, `the payout credited for breach payout ${n} was already collected, by the beneficiary or by another claim; the vault ledger does not show it if the beneficiary claimed it`, { beneficiary, credited: credited.toString() });
+        return;
+      }
+      const mk = async () => ({ txId: newTxId(underwriterId) });
+      const { txId } = await outbox.run(`${key}:plan`, mk, mk);
+      // Written just before the claim, with what it will move: from here it may be in flight, and is only recovered.
+      note(`claim-sending:${tag}`, { sending: 'claim', txId, amount: owedNow.toString() });
+      sending = find(`claim-sending:${tag}`)!;
     }
-    const key = `wr:${id}:claim:${n}`;
-    const mk = async () => ({ txId: newTxId(underwriterId) });
-    const { txId } = await outbox.run(`${key}:plan`, mk, mk);
+    const { txId } = sending.data as { txId: string };
+    const amount = BigInt((sending.data as { amount: string }).amount);
     const outcome = await outbox.run<{ ok: boolean; status?: string }>(
       key,
       async () => {
@@ -365,11 +426,23 @@ async function serviceTick(deps: WarrantyDeps, id: string, report: (m: string) =
       },
     );
     if (outcome.ok) {
-      vaultLedger.record({ txId, serviceId: id, direction: 'out', kind: 'payout', counterparty: paid.payer, amount: credited });
-      note(`claim:${n}`, { underwriting: underwriting('claim', txId), beneficiary, amount: credited.toString() });
+      vaultLedger.record({ txId, serviceId: id, direction: 'out', kind: 'payout', counterparty: paid.payer, amount });
+      note(`claim:${n}`, { underwriting: underwriting('claim', txId), beneficiary, amount: amount.toString() });
+    } else if (outcome.status === 'INSUFFICIENT_PAYER_BALANCE' || outcome.status === 'TRANSACTION_EXPIRED') {
+      note(`claim-wait:${n}:${k}`, { refused: 'claim', txId, status: outcome.status });
+      throw new Wait(`claimFor was refused for now (${outcome.status})`);
     } else {
-      note(`claim-fail:${n}`, { refused: 'claim', txId, status: outcome.status });
-      report(`service ${id}: claimFor for credited payout ${n} refused (${outcome.status ?? 'failed'})`);
+      // Not sent again: the beneficiary can still call claim itself.
+      once(`claim-fail:${n}`, `claimFor of the payout credited for breach payout ${n} was refused (${outcome.status ?? 'failed'}); the beneficiary can still claim it`, { refused: 'claim', txId, status: outcome.status });
+    }
+  };
+
+  /** Claims every credited payout not yet claimed. */
+  const claimAll = async (): Promise<void> => {
+    for (const e of store.all(id)) {
+      const m = /^.+:wr:payout:(\d+)$/.exec(e.id);
+      const credited = m ? BigInt((e.data as { credited?: string })?.credited ?? '0') : 0n;
+      if (m && credited > 0n) await claimCredited(Number(m[1]), cover.beneficiary, credited);
     }
   };
 
@@ -421,12 +494,10 @@ async function serviceTick(deps: WarrantyDeps, id: string, report: (m: string) =
     finish(await vault.cover(coverId));
   };
 
+  // First, so a claim left in flight by a crash is settled before anything else is sent.
+  await claimAll();
+  if (!active) return;
   if (state() === 'settled') {
-    for (const e of store.all(id)) {
-      const m = /^.+:wr:payout:(\d+)$/.exec(e.id);
-      const credited = m ? BigInt((e.data as { credited?: string })?.credited ?? '0') : 0n;
-      if (m && credited > 0n) await claimCredited(Number(m[1]), cover.beneficiary, credited);
-    }
     move('retired', noteId('retired'), { coverId, reason: 'paid' });
     return;
   }

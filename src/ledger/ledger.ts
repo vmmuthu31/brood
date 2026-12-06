@@ -15,7 +15,7 @@ export interface Entry {
 }
 
 export interface Books {
-  externalRevenue: bigint;
+  externalRevenue: bigint; // less refunds paid back to outsiders
   externalCosts: bigint;
   internalIn: bigint;
   internalCosts: bigint;
@@ -131,6 +131,8 @@ export class Ledger {
       // Collateral that is still ours, so the kind decides whatever the direction.
       if (e.kind === 'deposit') deposited += e.amount;
       else if (e.kind === 'withdraw') deposited -= e.amount;
+      // A refund to an outsider gives a payment back: it undoes revenue, it is not a cost.
+      else if (e.kind === 'refund' && e.direction === 'out' && !e.internal) externalRevenue -= e.amount;
       else if (e.direction === 'out') {
         if (e.internal) internalCosts += e.amount;
         else externalCosts += e.amount;
