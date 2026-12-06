@@ -169,7 +169,7 @@ describe('vault client on the EVM harness', () => {
     expect(await w.client.cover(coverIdOf('svc-1'))).toEqual({
       beneficiary: BEN, coverageUsdE8: COVER, expiry: Number(T0) + 30 * DAY, status: 1,
     });
-    expect(await w.client.state()).toEqual({ balance: 10_000_000_000n, required: 7_500_000_000n, priceE8: PRICE, updatedAt: Number(T0) });
+    expect(await w.client.state()).toEqual({ balance: 10_000_000_000n, required: 7_500_000_000n, priceE8: PRICE, updatedAt: Number(T0), balanceAt: 1 });
     const signed = breachSigner(w.examinerKey).sign(claimFor(w));
     await w.client.payout('0.0.100@1.000000003', signed);
     expect(await w.h.balanceOf(BEN)).toBe(5_000_000_000n);
@@ -275,13 +275,14 @@ describe('vault reads from canned mirror answers', () => {
   it('decodes state(), reading a balance past 2^53 exactly', async () => {
     const feedAddr = testAddress(50);
     const { client } = canned({
-      [`/api/v1/accounts/${VAULT_ID}`]: () => new Response('{"balance":{"balance":9007199254740993,"timestamp":"1"}}'),
+      [`/api/v1/accounts/${VAULT_ID}`]: () => new Response('{"balance":{"balance":9007199254740993,"timestamp":"1796000002.123456789"}}'),
       [sel('totalOwed')]: result(['uint256'], [3n]),
       [sel('required')]: result(['uint256'], [77n]),
       [sel('feed')]: result(['address'], [feedAddr]),
       '0xfeaf968c': result(['uint80', 'int256', 'uint256', 'uint256', 'uint80'], [1n, PRICE, 5n, 1_800_000_123n, 1n]),
     });
-    expect(await client.state()).toEqual({ balance: 9007199254740990n, required: 77n, priceE8: PRICE, updatedAt: 1_800_000_123 });
+    // balanceAt: when the mirror node's balance snapshot was taken, in seconds.
+    expect(await client.state()).toEqual({ balance: 9007199254740990n, required: 77n, priceE8: PRICE, updatedAt: 1_800_000_123, balanceAt: 1796000002.123456789 });
   });
 
   it('reads an account\'s EVM address', async () => {

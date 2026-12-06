@@ -5,7 +5,7 @@
 // Underwriter takes no new cover (defense().refusal).
 import { randomUUID } from 'node:crypto';
 import { TransactionId } from '@hiero-ledger/sdk';
-import { depositedSince, depositToVault, finishDeposits } from '../app/vault.ts';
+import { DepositRefused, depositedSince, depositToVault, finishDeposits, lastDeposit } from '../app/vault.ts';
 import { type EventStore, hashOf } from '../kernel/events.ts';
 import type { Outbox } from '../kernel/outbox.ts';
 import { SubmitError } from '../ledger/hcs.ts';
@@ -48,8 +48,8 @@ export interface Guardrails {
 
 export const DEFAULT_GUARDRAILS: Guardrails = {
   targetBufferBps: 12_000,
-  maxActionTinybars: 5_000_000n,
-  dailyCapTinybars: 20_000_000n,
+  maxActionTinybars: 200_000_000n, // 2 HBAR
+  dailyCapTinybars: 1_000_000_000n, // 10 HBAR
   maxSlippageBps: DEFAULT_MAX_SLIPPAGE_BPS,
   minPoolDepthTinybars: DEFAULT_MIN_POOL_DEPTH_TINYBARS,
 };
@@ -66,7 +66,15 @@ export interface DefenseDecision {
   needsHuman: boolean;
   /** After this decision the vault is still below the target buffer: new cover is refused until it is not. */
   belowTarget: boolean;
+  /** The status the latest top-up was refused with, while the defense backs off after it. */
+  refused?: string;
 }
+
+/**
+ * After a defense top-up lands, no new one starts for this long unless the vault read is provably newer than
+ * its consensus time; after a refused one, none starts for this long, so a revert costs a fee at most this often.
+ */
+export const DEFENSE_COOLDOWN_MS = 5 * 60_000;
 
 /** Tinybars of the Underwriter's account kept back for network fees: never spent on a top-up. */
 export const DEFENSE_FEE_BUFFER_TINYBARS = 100_000_000n;
@@ -330,6 +338,7 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
       halted: false,
       needsHuman: false,
       belowTarget: below(ratio, state, guardrails),
+      ...(deposited === 0n && { refused: lastDeposit(store, vault.vaultId, 'defense')?.refused ?? 'refused' }),
     });
   }
 
@@ -338,6 +347,24 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
       kind: 'hold', reason: 'vault is sufficiently collateralized', chosenBy: 'fallback', depositTinybars: 0n,
       resultingRatioBps: currentRatio, halted: false, needsHuman: false, belowTarget: false,
     };
+  }
+
+  // A lagging read must never cause a second top-up, and a refused one is not retried every pass.
+  const previous = lastDeposit(store, vault.vaultId, 'defense');
+  if (previous !== undefined && now() - previous.at < DEFENSE_COOLDOWN_MS) {
+    const wait = {
+      kind: 'hold' as const, chosenBy: 'fallback' as const, depositTinybars: 0n, resultingRatioBps: currentRatio,
+      halted: false, needsHuman: false,
+    };
+    if (previous.refused !== undefined) {
+      return {
+        ...wait, kind: 'top_up', belowTarget: true, refused: previous.refused,
+        reason: `the last top-up was refused (${previous.refused}); the next is tried ${DEFENSE_COOLDOWN_MS / 60_000} minutes after it`,
+      };
+    }
+    if (previous.landed && !(await readAfter(vault, state, previous.txId!))) {
+      return { ...wait, belowTarget: false, reason: `cooldown: the vault read may not show top-up ${previous.txId} yet` };
+    }
   }
 
   const since = now() - DAY_MS;
@@ -400,10 +427,13 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
       deposited = done.deposited!.amount;
     } catch (error) {
       // Refused by the network: nothing moved, and the intent is closed. Anything else (unknown outcome) is thrown.
-      if (!(error instanceof Error && /refused by the network/.test(error.message))) throw error;
-      refused = error.message;
+      if (!(error instanceof DepositRefused)) throw error;
+      refused = error.status;
     }
   } else if (action.kind === 'swap' && action.swapQuote !== undefined && deps.swap !== undefined) {
+    // NOT WIRED, and must not be wired until fixed: the key counts swap notes, so a crash after the swap and
+    // before its note reuses an old plan (and its stale quote) on the next pass, and nothing books the swap in
+    // either ledger. Give it its own intent note with the amount (as depositToVault does) and a booking first.
     const swap = deps.swap;
     const n = store.all(DEFENSE_NOTES).filter((e) => (e.data as { defense?: { kind?: string } }).defense?.kind === 'swap').length + 1;
     const key = `uw:defend:swap:${n}`;
@@ -441,7 +471,18 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
     halted: action.kind === 'halt' || action.kind === 'request_human',
     needsHuman: action.kind === 'request_human',
     belowTarget: below(deposited > 0n ? resultingRatioBps : currentRatio, state, guardrails),
+    ...(refused !== undefined && { refused }),
   }, skippedSwapReason !== undefined ? { skippedSwapReason } : {});
+}
+
+/**
+ * Whether the vault read is provably newer than the consensus time of txId: its balance snapshot is at least a
+ * second after it (consensusTimeOf gives whole seconds). Unknown either way counts as not newer.
+ */
+async function readAfter(vault: Vault, state: VaultState, txId: string): Promise<boolean> {
+  if (state.balanceAt === undefined) return false;
+  const consensus = await vault.consensusTimeOf(txId).catch(() => undefined);
+  return consensus !== undefined && state.balanceAt >= consensus + 1;
 }
 
 /** What the Underwriter asks before taking new cover. */

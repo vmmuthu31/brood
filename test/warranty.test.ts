@@ -1257,6 +1257,20 @@ describe('vault defense in the warranty tick', () => {
     expect(said()).toHaveLength(2);
   });
 
+  it('names the refusal when a top-up is refused, apart from other warnings', async () => {
+    const w = world();
+    let next = decision({ kind: 'top_up', depositTinybars: 5n, belowTarget: true });
+    const d = { ...w.d, defend: async () => next };
+    const said = () => w.reports.filter((m) => m.includes('vault defense'));
+    await w.tick(T0, d);
+    next = decision({ kind: 'top_up', reason: 'restore the buffer; refused: CONTRACT_REVERT_EXECUTED', refused: 'CONTRACT_REVERT_EXECUTED', belowTarget: true });
+    await w.tick(T0 + 60_000, d);
+    expect(said()).toHaveLength(2);
+    expect(said()[1]).toContain('CONTRACT_REVERT_EXECUTED');
+    await w.tick(T0 + 120_000, d);
+    expect(said()).toHaveLength(2);
+  });
+
   it('warns the operator when new cover is refused for a shortfall, once an hour, and again after it was over', async () => {
     const w = world();
     let next = decision({ kind: 'request_human', reason: 'shortfall exceeds the cap', halted: true, needsHuman: true, belowTarget: true });

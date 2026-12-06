@@ -71,8 +71,48 @@ export function depositedSince(store: EventStore, vaultId: string, purpose: 'def
   return sum;
 }
 
+/** The latest deposit to this vault for purpose: when it was asked for, and what became of it so far. */
+export interface LastDeposit {
+  /** Milliseconds, when its intent was written down: just before it was sent. */
+  at: number;
+  amount: bigint;
+  /** Set once it is known: the id it went under. */
+  txId?: string;
+  /** It landed. */
+  landed: boolean;
+  /** It was refused, with this status: nothing moved. */
+  refused?: string;
+}
+
+/** The latest deposit to this vault made for purpose, if any. */
+export function lastDeposit(store: EventStore, vaultId: string, purpose: 'defense'): LastDeposit | undefined {
+  const notes = new Map(store.all(VAULT_NOTES).map((e) => [e.id, e.data]));
+  let last: LastDeposit | undefined;
+  for (let n = 1; notes.has(intentId(vaultId, n)); n++) {
+    const intent = notes.get(intentId(vaultId, n)) as Intent;
+    if (intent.purpose !== purpose || intent.at === undefined) continue;
+    const done = (notes.get(doneId(vaultId, n)) as Done | undefined)?.deposit;
+    last = {
+      at: intent.at, amount: BigInt(intent.amount), landed: done !== undefined && done.refused === undefined,
+      ...(done?.txId !== undefined && { txId: done.txId }), ...(done?.refused !== undefined && { refused: done.refused }),
+    };
+  }
+  return last;
+}
+
+/** A deposit was refused by the network: nothing moved, and it is never sent again. */
+export class DepositRefused extends Error {
+  override name = 'DepositRefused';
+  readonly status: string;
+
+  constructor(amount: bigint, status: string) {
+    super(`the deposit of ${amount} tinybars was refused by the network (${status})`);
+    this.status = status;
+  }
+}
+
 /** Sends deposit n at most once, recovers it by id, and books it in both ledgers if it landed. */
-async function settle(d: Omit<DepositDeps, 'amount'>, n: number, amount: bigint): Promise<Deposited & { ok: boolean }> {
+async function settle(d: Omit<DepositDeps, 'amount'>, n: number, amount: bigint): Promise<Deposited & { ok: boolean; status?: string }> {
   const { store, outbox, vault, underwriterId } = d;
   const newTxId = d.newTxId ?? defaultTxId;
   const mk = async () => ({ txId: newTxId(underwriterId) });
@@ -94,8 +134,9 @@ async function settle(d: Omit<DepositDeps, 'amount'>, n: number, amount: bigint)
     },
   );
   if (!outcome.ok) {
-    note(store, underwriterId, doneId(vault.vaultId, n), { deposit: { txId, amount: amount.toString(), refused: outcome.status ?? 'failed' } });
-    return { txId, amount, ok: false };
+    const status = outcome.status ?? 'failed';
+    note(store, underwriterId, doneId(vault.vaultId, n), { deposit: { txId, amount: amount.toString(), refused: status } });
+    return { txId, amount, ok: false, status };
   }
   d.ledger.record({ txId, serviceId: null, direction: 'out', kind: 'deposit', counterparty: vault.vaultId, amount });
   d.vaultLedger?.record({ txId, serviceId: null, direction: 'in', kind: 'deposit', counterparty: underwriterId, amount });
@@ -127,8 +168,8 @@ export async function finishDeposits(
     const intent = store.all(VAULT_NOTES).find((e) => e.id === intentId(vault.vaultId, n))!.data as Intent;
     const amount = BigInt(intent.amount);
     log(`finishing a deposit of ${amount} tinybars that an earlier run left halfway`);
-    const { ok, ...done } = await settle(d, n, amount);
-    (ok ? resumed : refused).push(done);
+    const { ok, txId, amount: settled } = await settle(d, n, amount);
+    (ok ? resumed : refused).push({ txId, amount: settled });
   }
   return { resumed, refused, next: n };
 }
@@ -153,9 +194,9 @@ export async function depositToVault(
   // The amount is written down before an id is made, so a crash in between keeps the amount asked for.
   const intent: Intent = { amount: d.amount.toString(), ...(d.purpose !== undefined && { purpose: d.purpose, at: (d.now ?? Date.now)() }) };
   note(store, underwriterId, intentId(vault.vaultId, n), intent);
-  const { ok, ...done } = await settle(d, n, d.amount);
-  if (!ok) throw new Error(`the deposit of ${d.amount} tinybars was refused by the network`);
-  return { resumed, refused, deposited: done };
+  const { ok, status, txId, amount } = await settle(d, n, d.amount);
+  if (!ok) throw new DepositRefused(d.amount, status ?? 'failed');
+  return { resumed, refused, deposited: { txId, amount } };
 }
 
 /** The Underwriter and its vault on testnet, from the config: what serve and e2e run the warranty with. */

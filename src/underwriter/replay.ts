@@ -2,7 +2,7 @@
 // and a fixed-rule baseline, reporting breaches, capital used, premiums earned, and min collateral
 // ratio. Published honestly even if the agent loses.
 import {
-  collateralRatioBps, computeCandidates, DEFAULT_GUARDRAILS, fallbackChoice, type Guardrails, shortfallFor,
+  collateralRatioBps, computeCandidates, fallbackChoice, type Guardrails, shortfallFor,
 } from './decisions.ts';
 import { failureBps, premiumOf, ratioBps } from './policy.ts';
 import type { SwapAdapter } from './swap.ts';
@@ -65,8 +65,20 @@ export const PRICE_SHOCK_SCENARIO: ReplayScenario = {
   ],
 };
 
+/**
+ * The replay's own guardrails, pinned so its published numbers do not change when the app's defaults do. They
+ * are the defaults the replay was first run with, sized to its small scenario amounts.
+ */
+export const REPLAY_GUARDRAILS: Guardrails = {
+  targetBufferBps: 12_000,
+  maxActionTinybars: 5_000_000n,
+  dailyCapTinybars: 20_000_000n,
+  maxSlippageBps: 200,
+  minPoolDepthTinybars: 500_000_000n,
+};
+
 async function runSingle(mode: 'agent' | 'baseline', scenario: ReplayScenario): Promise<ReplayMetrics> {
-  const guardrails = scenario.guardrails ?? DEFAULT_GUARDRAILS;
+  const guardrails = scenario.guardrails ?? REPLAY_GUARDRAILS;
   let balance = scenario.initialVaultTinybars;
   let reserve = scenario.initialReserveTinybars;
   let totalCoverageUsdE8 = 0n;

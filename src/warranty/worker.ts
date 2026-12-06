@@ -183,7 +183,9 @@ async function defendOnce(
   try {
     const d = await defend();
     if (d.halted) warning = { kind: `halt:${d.kind}`, message: `chose ${d.kind}: ${d.reason}; new cover is refused until it is resolved` };
-    else if (d.belowTarget) {
+    else if (d.refused !== undefined) {
+      warning = { kind: `refused:${d.refused}`, message: `top-up refused (${d.refused}): ${d.reason}; new cover is refused until the vault is topped up` };
+    } else if (d.belowTarget) {
       const moved = d.depositTinybars > 0n ? `topped up ${d.depositTinybars} tinybars, but ` : '';
       warning = { kind: 'below', message: `${moved}the vault is still below its target buffer (${d.resultingRatioBps} bps of required); new cover is refused until it is restored` };
     }

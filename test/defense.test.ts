@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventStore } from '../src/kernel/events.ts';
 import { NeedsReview, Outbox } from '../src/kernel/outbox.ts';
+import { SubmitError } from '../src/ledger/hcs.ts';
 import { Ledger } from '../src/ledger/ledger.ts';
 import { depositToVault } from '../src/app/vault.ts';
+import { REPLAY_GUARDRAILS } from '../src/underwriter/replay.ts';
 import {
   computeCandidates, DEFAULT_GUARDRAILS, defendVault, defense, DEFENSE_FEE_BUFFER_TINYBARS, type DefenseDeps, mirrorReserve,
 } from '../src/underwriter/decisions.ts';
@@ -19,6 +21,7 @@ const VAULT = '0.0.300';
 const NOW = 1_800_000_000_000;
 const PRICE = 10_000_000n;
 
+let clock: number;
 let dir: string;
 let store: EventStore;
 let ledger: Ledger;
@@ -31,6 +34,7 @@ beforeEach(() => {
   ledger = new Ledger(join(dir, 'uw-ledger.db'), [UW, VAULT]);
   vaultLedger = new Ledger(join(dir, 'vault-ledger.db'), [UW, VAULT]);
   outbox = new Outbox(join(dir, 'outbox.db'));
+  clock = NOW;
 });
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -44,18 +48,32 @@ function fakeVault(state: VaultState) {
     crashAfterDeposit: false,
     /** The next deposit never lands and its outcome stays unknown. */
     lostDeposit: false,
+    /** Deposits land but state() keeps showing the balance from before them, as a lagging mirror node would. */
+    lagging: false,
+    /** Every deposit is refused at consensus with this status while set. */
+    refuseWith: undefined as string | undefined,
+    /** Consensus time of each deposit that landed, in seconds. */
+    consensus: new Map<string, number>(),
+    /** Every deposit call, landed or not. */
+    calls: 0,
   };
   const vault: Vault = {
     vaultId: VAULT,
     evmAddress: `0x${'00'.repeat(19)}01` as Hex,
     async deposit(txId, amount) {
       if (txs.has(txId) || chain.deposits.some((d) => d.txId === txId)) throw new Error(`transaction id ${txId} sent twice`);
+      chain.calls++;
+      if (chain.refuseWith !== undefined) {
+        txs.set(txId, 'failed');
+        throw new SubmitError(`vault deposit failed: ${chain.refuseWith}`, true, chain.refuseWith);
+      }
       if (chain.lostDeposit) {
         chain.lostDeposit = false;
         throw new Error('connection reset before sending');
       }
       chain.deposits.push({ txId, amount });
-      chain.state = { ...chain.state, balance: chain.state.balance + amount };
+      chain.consensus.set(txId, Math.floor(clock / 1000));
+      if (!chain.lagging) chain.state = { ...chain.state, balance: chain.state.balance + amount };
       txs.set(txId, 'success');
       if (chain.crashAfterDeposit) {
         chain.crashAfterDeposit = false;
@@ -67,12 +85,13 @@ function fakeVault(state: VaultState) {
     payout: async () => { throw new Error('not used'); },
     expire: async () => { throw new Error('not used'); },
     cover: async () => ({ beneficiary: `0x${'00'.repeat(20)}` as Hex, coverageUsdE8: 0n, expiry: 0, status: 0 }),
-    state: async () => chain.state,
+    // The balance snapshot is as of the read, unless it lags behind.
+    state: async () => ({ ...chain.state, balanceAt: chain.lagging ? NOW / 1000 - 600 : clock / 1000 }),
     evmAddressOf: async () => `0x${'ab'.repeat(20)}` as Hex,
     txStatus: async (txId) => txs.get(txId) ?? 'unknown',
     payoutOf: async () => undefined,
     revertOf: async () => undefined,
-    consensusTimeOf: async () => undefined,
+    consensusTimeOf: async (txId) => chain.consensus.get(txId),
   };
   return { chain, vault };
 }
@@ -84,7 +103,7 @@ const fresh = (balance: bigint, required: bigint): VaultState => ({ balance, req
 function deps(vault: Vault, extra: Partial<DefenseDeps> = {}): DefenseDeps {
   return {
     store, ledger, vaultLedger, outbox, vault, underwriterId: UW,
-    availableReserve: () => 100_000_000n, now: () => NOW, newTxId, ...extra,
+    availableReserve: () => 100_000_000n, now: () => clock, newTxId, ...extra,
   };
 }
 
@@ -181,14 +200,17 @@ describe('vault defense', () => {
     const first = await defendVault(deps(vault, { guardrails }));
     expect(first).toMatchObject({ kind: 'top_up', depositTinybars: 3_000_000n, belowTarget: true });
     chain.state = { ...chain.state, required: 20_000_000n };
+    clock += 10_000; // a read taken after the first top-up landed
     const second = await defendVault(deps(vault, { guardrails }));
     expect(second).toMatchObject({ kind: 'top_up', depositTinybars: 2_000_000n, belowTarget: true });
+    clock += 10_000;
     const third = await defendVault(deps(vault, { guardrails }));
     expect(third).toMatchObject({ kind: 'request_human', needsHuman: true, halted: true, depositTinybars: 0n });
     expect(chain.deposits.map((d) => d.amount)).toEqual([3_000_000n, 2_000_000n]);
     // A day later the cap is free again.
-    chain.state = { ...chain.state, updatedAt: Math.floor((NOW + 86_400_001) / 1000) };
-    const later = await defendVault(deps(vault, { guardrails, now: () => NOW + 86_400_001 }));
+    clock = NOW + 86_400_001;
+    chain.state = { ...chain.state, updatedAt: Math.floor(clock / 1000) };
+    const later = await defendVault(deps(vault, { guardrails }));
     expect(later.kind).toBe('top_up');
   });
 
@@ -210,6 +232,72 @@ describe('vault defense', () => {
     expect(await mirrorReserve(UW, answer(40_000_000))).toBe(0n);
     await expect(mirrorReserve(UW, (async () => new Response('', { status: 503 })) as typeof fetch)).rejects.toThrow('503');
     await expect(mirrorReserve(UW, (async () => Response.json({ balance: {} })) as typeof fetch)).rejects.toThrow();
+  });
+});
+
+describe('defense caps, cooldown and back-off', () => {
+  it('defaults to 2 HBAR per top-up and 10 HBAR a day, a 120 % buffer and a 1 HBAR fee buffer; the replay keeps its own', () => {
+    expect(DEFAULT_GUARDRAILS).toMatchObject({ targetBufferBps: 12_000, maxActionTinybars: 200_000_000n, dailyCapTinybars: 1_000_000_000n });
+    expect(DEFENSE_FEE_BUFFER_TINYBARS).toBe(100_000_000n);
+    expect(REPLAY_GUARDRAILS).toEqual({
+      targetBufferBps: 12_000, maxActionTinybars: 5_000_000n, dailyCapTinybars: 20_000_000n, maxSlippageBps: 200, minPoolDepthTinybars: 500_000_000n,
+    });
+  });
+
+  it('never tops up again on a read that may predate its last top-up, within 5 minutes', async () => {
+    const { chain, vault } = fakeVault(fresh(8_000_000n, 10_000_000n));
+    chain.lagging = true;
+    expect((await defendVault(deps(vault))).depositTinybars).toBe(4_000_000n);
+    for (const after of [60_000, 120_000, 299_000]) {
+      clock = NOW + after;
+      chain.state = { ...chain.state, updatedAt: Math.floor(clock / 1000) };
+      const d = await defendVault(deps(vault));
+      expect(d).toMatchObject({ kind: 'hold', depositTinybars: 0n });
+      expect(d.reason).toMatch(/cooldown|not show/);
+    }
+    expect(chain.deposits).toHaveLength(1);
+    expect(store.all('underwriter:defense')).toHaveLength(1);
+  });
+
+  it('tops up again within 5 minutes when the read is provably newer than the last top-up and still short', async () => {
+    const { chain, vault } = fakeVault(fresh(8_000_000n, 10_000_000n));
+    await defendVault(deps(vault));
+    clock = NOW + 60_000;
+    chain.state = { ...chain.state, required: 20_000_000n, updatedAt: Math.floor(clock / 1000) };
+    expect((await defendVault(deps(vault))).kind).toBe('top_up');
+    expect(chain.deposits).toHaveLength(2);
+  });
+
+  it('backs off for 5 minutes after a refused top-up, then tries once per 5 minutes, naming the refusal', async () => {
+    const { chain, vault } = fakeVault(fresh(8_000_000n, 10_000_000n));
+    chain.refuseWith = 'CONTRACT_REVERT_EXECUTED';
+    const first = await defendVault(deps(vault));
+    expect(first).toMatchObject({ kind: 'top_up', depositTinybars: 0n, belowTarget: true });
+    expect(first.refused).toBe('CONTRACT_REVERT_EXECUTED');
+    expect(first.reason).toContain('CONTRACT_REVERT_EXECUTED');
+    expect(chain.calls).toBe(1);
+    for (const after of [60_000, 240_000, 299_000]) {
+      clock = NOW + after;
+      chain.state = { ...chain.state, updatedAt: Math.floor(clock / 1000) };
+      const d = await defendVault(deps(vault));
+      expect(d.refused).toBe('CONTRACT_REVERT_EXECUTED');
+      expect(d.reason).toContain('CONTRACT_REVERT_EXECUTED');
+    }
+    expect(chain.calls).toBe(1);
+    expect(ledger.entries()).toEqual([]);
+    clock = NOW + 300_001;
+    chain.state = { ...chain.state, updatedAt: Math.floor(clock / 1000) };
+    await defendVault(deps(vault));
+    expect(chain.calls).toBe(2);
+    clock = NOW + 360_000;
+    chain.state = { ...chain.state, updatedAt: Math.floor(clock / 1000) };
+    await defendVault(deps(vault));
+    expect(chain.calls).toBe(2);
+    // Accepted again: the next try after the back-off lands.
+    chain.refuseWith = undefined;
+    clock = NOW + 600_002;
+    chain.state = { ...chain.state, updatedAt: Math.floor(clock / 1000) };
+    expect((await defendVault(deps(vault))).depositTinybars).toBe(4_000_000n);
   });
 });
 

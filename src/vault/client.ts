@@ -56,6 +56,8 @@ export interface VaultState {
   required: bigint;
   priceE8: bigint;
   updatedAt: number;
+  /** Unix seconds (with fraction) of the mirror node's balance snapshot, when it gives one. */
+  balanceAt?: number;
 }
 
 /**
@@ -267,8 +269,11 @@ export function vaultClient(c: VaultConnection): Vault {
     async state() {
       await ready();
       const account = object(await mirror(mirrorFetch, `/api/v1/accounts/${vaultId}`), 'vault account');
-      const contractBalance = object(account['balance'], 'vault balance')['balance'];
+      const snapshot = object(account['balance'], 'vault balance');
+      const contractBalance = snapshot['balance'];
       if (typeof contractBalance !== 'bigint') throw new Error('mirror node: vault balance is not a number');
+      const stamp = snapshot['timestamp'];
+      const balanceAt = typeof stamp === 'string' && /^\d{1,12}(\.\d{1,9})?$/.test(stamp) ? Number(stamp) : undefined;
       const [[owed], [required], [feed]] = await Promise.all([read('totalOwed'), read('required'), read('feed')]);
       const [, answer, , updatedAt] = await call((feed as string) as Hex, FEED, 'latestRoundData');
       return {
@@ -276,6 +281,7 @@ export function vaultClient(c: VaultConnection): Vault {
         required: required as bigint,
         priceE8: answer as bigint,
         updatedAt: safeNumber(updatedAt as bigint, 'updatedAt'),
+        ...(balanceAt !== undefined && { balanceAt }),
       };
     },
 
