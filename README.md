@@ -1,6 +1,55 @@
-# Brood, stage 3
+# Brood
 
-Brood builds a small read-only data service when a buyer asks for one, examines it against test cases the builder never sees, and sells it per call over x402 on Hedera testnet. The wider design is in `docs/superpowers/specs/2026-12-01-brood-design.md`. **Stages 1 to 3 of it are built**, and the stage 4 groundwork is in: the Underwriter's decision engine with its replayed baseline, the ENS subname registry, and the live dashboard. **Run live on Hedera testnet on 2026-12-06:** the warranty vault (deploy, deposit, cover, examiner-signed payout: `pnpm vault:probe`) and the whole flow of one warranted sale (`pnpm e2e` and `pnpm e2e --breach`, the latter ending in a vault payout of 994,565 tinybars and a retired service; log in `docs/live-breach-run.txt`; `pnpm e2e`: build, Red Team, exam, paid x402 activation and call, on-chain cover, retest, HCS publication, three reconciled ledgers; log in `docs/live-e2e-run.txt`). Everything else is still offline-tested only (see Status). Testnet only.
+**Anyone can sell an agent an API. Nobody guarantees it. Brood does.**
+
+Brood is two cooperating autonomous agents on Hedera testnet. They build a paid data service on request, prove it against hidden tests, back it with real on-chain collateral, and retire it when it breaks — without manual oversight.
+
+- **The Foundry** takes a request, quotes a price, has a model write a small JavaScript data service that runs in a QuickJS WebAssembly sandbox, attacks it with a Red Team, repairs it, and runs it against hidden test cases the builder never sees. The examiner signs its verdict with its own key. Passing services are sold per-call over **x402** on Hedera.
+- **The Underwriter** is a separate agent with its own account, keys, and ledger. It prices a **warranty** on every sale, holds HBAR collateral in a **WarrantyVault** smart contract, and defends that collateral with guardrails. The service is retested while live. When two retests confirm it is broken, the examiner signs a breach and the vault automatically pays the buyer from the Underwriter's collateral. The service is quarantined, retired, and its ENS name revoked.
+
+**Models propose; a deterministic kernel disposes.** No model ever moves funds. Every transaction ID is recorded before it is sent (one send per ID, recovery by status), and three ledgers (Foundry, Underwriter, vault) reconcile against the Hedera mirror node.
+
+> Repo: <https://github.com/vmmuthu31/brood> · Testnet only · No real money.
+
+## Live runs on Hedera testnet (2026-12-06)
+
+| Command | What ran |
+|---|---|
+| `pnpm vault:probe` | Deployed a WarrantyVault, deposited 1 HBAR, issued a cover to the buyer, and paid it out on an examiner-signed breach — 49,999,989 tinybars to the buyer. Settings check and Chainlink HBAR/USD feed read on-chain. |
+| `pnpm defense:live` | Underwriter vault defense on a throwaway vault at 106.7% of required collateral vs a 120% target. App's `defendVault` chose a rule-based top-up (10,000,000 tinybars); mirror node confirmed 120.0%. Log: `docs/live-defense-run.txt`. |
+| `pnpm e2e` | Full warranted sale: quote → build → Red Team → repair → exam (pass) → x402 activation (1,000,000 tinybars) → paid call (50,000 tinybars) → on-chain cover → retest → HCS publication (Foundry + Underwriter topics) → three reconciled ledgers. Log: `docs/live-e2e-run.txt`. |
+| `pnpm e2e --breach` | Same as above, then the data source was broken on purpose. Next retest quarantined the service; confirming retest one minute later failed too; examiner signed the breach; vault paid the buyer **994,565 tinybars** from the Underwriter's collateral. Service moved to `retired`, ENS name revoked, all three ledgers reconciled. Log: `docs/live-breach-run.txt`. |
+
+## Tracks
+
+**Hedera — Most Profitable Agent (the Foundry).** The Foundry quotes only when income meets cost plus margin (live quote: income 2,000,000 vs threshold 800,160). It books every network fee and keeps a ledger in which internal transfers (Foundry → Underwriter premium) are never counted as outside revenue. The ledger and the HCS publication are the evidence. External revenue in our own runs is 0 and we say so, because the buyer is our own account.
+
+**Hedera — Smartest DeFi Agent (the Underwriter).** The Underwriter reserves collateral before the buyer pays, refuses covers when the vault is short or the oracle is stale, and runs a vault defense with guardrails (2 HBAR per action, 10 HBAR per day, 120% target buffer, cooldown, back-off, halt on a bad price). A replay of a price-shock scenario compares it against a fixed-rule baseline under one breach rule: 0 breaches vs 2, but it sells fewer covers (1 vs 3) — it is safer because it sold less. The dashboard shows that trade-off plainly. The replay is simulated, not live.
+
+**ENS — not claimed as on-chain.** The registry is a local projection (`source: "local projection, not on-chain"`), served at `GET /ens/:name`. The Sepolia backend is unverified and unwired. We are not claiming the ENS prize on the strength of this.
+
+## How it is made
+
+TypeScript on Node.js (v26), run directly. Key dependencies: x402 2.32.0 with `@x402/hedera`; `@hiero-ledger/sdk`; Solidity 0.8.39 (WarrantyVault: examiner-signed payouts, 150% minimum collateral, grace-day expiry, dead-feed expiry after 30 days); QuickJS (`quickjs-emscripten` 0.32.0, WebAssembly) sandbox with no host functions and a 250 ms deadline enforced twice; SQLite event store and outbox; Hedera Consensus Service for the books; Chainlink HBAR/USD for pricing; ethers for ABI encoding; NVIDIA-hosted models for build and repair (MiniMax flash for the fast tier, Mistral Large for the strong tier). 2,500+ offline tests (vitest), including the contract on an in-process EVM and a pre-registered benchmark of how often the examiner lets a deliberately wrong service through.
+
+## Honest limits
+
+- We run the Examiner and the Underwriter; a payout needs the Examiner key's signature. The vault guarantees collateral leaves only by a signed payout or expiry.
+- A retest can prove a service broken only when it changes its **past** (pinned replay); a service wrong only on live data is not caught.
+- The Underwriter's top-up choice is the deterministic rule-based fallback; no model chooses it. No swap adapter exists.
+- On-chain scheduled expiry (HIP-1215) is not built; the worker calls `expire`.
+- The defense top-up has run live once; it has not yet reacted to a real price move inside the running service. No outside team has bought a service yet. Thresholds are first guesses, not calibrated.
+- Testnet only. No real money.
+
+## On-chain links
+
+- Foundry HCS topic: <https://hashscan.io/testnet/topic/0.0.11748429>
+- Underwriter HCS topic: <https://hashscan.io/testnet/topic/0.0.11748433>
+- Vault contract (Underwriter's long-lived vault): <https://hashscan.io/testnet/contract/0.0.11748421>
+
+---
+
+The wider design is in `docs/superpowers/specs/2026-12-01-brood-design.md`. Stages 1–3 are built; the stage 4 groundwork is in (Underwriter decision engine, ENS projection, live dashboard). Everything not listed in the live-runs table above is offline-tested only (see Status).
 
 Stage 3 backs every sale with a **warranty**: a second agent, the Underwriter, holds HBAR collateral in an on-chain vault, the service is retested while it is on sale, and the buyer is paid from the vault when two retests prove the service broken. See "The warranty" below.
 
