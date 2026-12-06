@@ -4,46 +4,43 @@
 
 capital entries booked now: 0
 HCS topic https://hashscan.io/testnet/topic/0.0.11748429
-network fee entries booked now: 0
+network fee entries booked now: 6
 underwriter capital entries booked now: 0
 HCS topic https://hashscan.io/testnet/topic/0.0.11748433
-service 20a31b31-a5f2-4edb-95d4-f1a905b39b6c quoted: income 6500000 meets the threshold 6304915 (cost 5254096 plus 2000 bps margin) (warranty: the USD value of 3500000 tinybars when the cover is issued, capped at 100000000 tinybars)
+service 29b1158e-4fab-4e18-9157-21f0130ae258 quoted: income 6500000 meets the threshold 6264079 (cost 5220066 plus 2000 bps margin) (warranty: the USD value of 3500000 tinybars when the cover is issued, capped at 100000000 tinybars)
 exam: revealing the hidden cases (attempt 1)
 meter: completion failed: LLM request failed: TimeoutError
 meter: completion failed: LLM request failed: TimeoutError
-gateway: repair of 20a31b31-a5f2-4edb-95d4-f1a905b39b6c could not finish: inference 20a31b31-a5f2-4edb-95d4-f1a905b39b6c:repair:1:1: meter answered HTTP 503
+gateway: repair of 29b1158e-4fab-4e18-9157-21f0130ae258 could not finish: inference 29b1158e-4fab-4e18-9157-21f0130ae258:repair:1:1: meter answered HTTP 503
 exam not finished: HTTP 502 {"error":"build unavailable, send the cases again","state":"red_team"}
 exam: revealing the hidden cases (attempt 2)
 meter: completion failed: LLM request failed: TimeoutError
 exam passed
 activation paid: 3500000 tinybars to 0.0.11748366
-  settlement 0.0.7162784@1796563925.560416432
-  https://hashscan.io/testnet/transaction/0.0.7162784-1796563925-560416432
+  settlement 0.0.7162784@1796565031.196395195
+  https://hashscan.io/testnet/transaction/0.0.7162784-1796565031-196395195
 waiting for the warranty cover to be issued
 waiting for the warranty cover to be issued
 waiting for the warranty cover to be issued
 call paid: 150000 tinybars to 0.0.11748366
-  settlement 0.0.7162784@1796563935.566118704
-  https://hashscan.io/testnet/transaction/0.0.7162784-1796563935-566118704
-answer: {"account":"0.0.3","balance":202099413870673}
-confirmed: GET http://127.0.0.1:63966/requests/20a31b31-a5f2-4edb-95d4-f1a905b39b6c state=alive totals={"externalRevenue":"0","externalCosts":"0","internalIn":"3650000","internalCosts":"1254716","capital":"0","netMargin":"-1254716","deposited":"0"}
+  settlement 0.0.7162784@1796565045.865147906
+  https://hashscan.io/testnet/transaction/0.0.7162784-1796565045-865147906
+answer: {"account":"0.0.3","balance":202099413871897}
+confirmed: GET http://127.0.0.1:49232/requests/29b1158e-4fab-4e18-9157-21f0130ae258 state=alive totals={"externalRevenue":"0","externalCosts":"0","internalIn":"3650000","internalCosts":"1220087","capital":"0","netMargin":"-1220087","deposited":"0"}
 after the first retest: state=alive
-underwriter network fee entries booked now: 26
+underwriter network fee entries booked now: 11
 published 5 messages to topic 0.0.11748429
-published 10 messages to topic 0.0.11748433
-ENS svc-20a31b31a5f2.brood.eth: HTTP 200 {"name":"svc-20a31b31a5f2.brood.eth","source":"local projection, not on-chain","revoked":false,"endpoint":"http://127.0.0.1:63966/services/20a31b31-a5f2-4edb-95d4-f1a905b39b6c","health":"alive","cover":{"status":"covered","coverId":"0xd0d21cb26f1aa88b24668040643af4fc8084f75ccfe1ada651d7bba120ef09f2","coverageUsdE8":"176884","expiry":1796650339,"capTinybars":"100000000"},"payee":"0.0.11748366"}
-  out premium 1154716 tinybars internal 0.0.11748366@1796563928.080714179
-  in premium 1154716 tinybars internal 0.0.11748366@1796563928.080714179
-  out inference 100000 tinybars internal 0.0.7162784@1796563703.231158823
-  in activation 3500000 tinybars internal 0.0.7162784@1796563925.560416432
-  out premium 1154716 tinybars internal 0.0.11748366@1796563928.080714179
-  in call 150000 tinybars internal 0.0.7162784@1796563935.566118704
+published 6 messages to topic 0.0.11748433
+ENS svc-29b1158e4fab.brood.eth: HTTP 200 {"name":"svc-29b1158e4fab.brood.eth","source":"local projection, not on-chain","revoked":false,"endpoint":"http://127.0.0.1:49232/services/29b1158e-4fab-4e18-9157-21f0130ae258","health":"alive","cover":{"status":"covered","coverId":"0xd8eaa5b80a579f51dbb0fbd5833e7bd25d1358058156a88358bcd9969d1dfee6","coverageUsdE8":"175787","expiry":1796651446,"capTinybars":"100000000"},"payee":"0.0.11748366"}
+  out premium 1120087 tinybars internal 0.0.11748366@1796565037.465557668
+  in premium 1120087 tinybars internal 0.0.11748366@1796565037.465557668
+  out inference 100000 tinybars internal 0.0.7162784@1796564775.153886638
+  in activation 3500000 tinybars internal 0.0.7162784@1796565031.196395195
+  out premium 1120087 tinybars internal 0.0.11748366@1796565037.465557668
+  in call 150000 tinybars internal 0.0.7162784@1796565045.865147906
 state=alive
 externalRevenue=0
-network fees total=55208453 tinybars
+network fees total=58175288 tinybars
 foundry: missing=[] unmatched=[]
 underwriter: missing=[] unmatched=[]
-vault: missing=[] unmatched=[0.0.11734484@1796558280.781523197, 0.0.11734484@1796558296.022950675]
-e2e: not the expected result:
-  the vault ledger and the chain differ
- ELIFECYCLE  Command failed with exit code 1.
+vault: missing=[] unmatched=[]
