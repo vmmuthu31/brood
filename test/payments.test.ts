@@ -164,7 +164,7 @@ describe('payingFetch', () => {
     'does not echo the malformed private key %s',
     (key) => {
       const error = thrownBy(() => payingFetch('0.0.5', key)) as Error;
-      expect(error.message).toBe('invalid ECDSA private key for account 0.0.5');
+      expect(error.message).toBe('invalid ECDSA or DER private key for account 0.0.5');
       expect(error.cause).toBeUndefined();
       expect(errorChain(error)).not.toContain(key);
     },

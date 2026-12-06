@@ -10,9 +10,12 @@ export const MAX_TINYBARS_PER_PAYMENT = 100_000_000n;
 // The SDK's parse errors echo their input, so they are replaced rather than wrapped.
 function parseKey(accountId: string, privateKey: string): PrivateKey {
   try {
-    return PrivateKey.fromStringECDSA(privateKey);
+    // A DER-encoded key (the portal's form for ED25519 accounts, or any key type) or a hex ECDSA key.
+    return /^(0x)?30[0-9a-fA-F]{2,}$/.test(privateKey) && privateKey.length > 70
+      ? PrivateKey.fromStringDer(privateKey.replace(/^0x/, ''))
+      : PrivateKey.fromStringECDSA(privateKey);
   } catch {
-    throw new Error(`invalid ECDSA private key for account ${accountId}`);
+    throw new Error(`invalid ECDSA or DER private key for account ${accountId}`);
   }
 }
 

@@ -87,13 +87,13 @@ The ENS column is labelled a local projection, not on chain, with retired servic
 Here are the honest limits.
 
 23
-00:02:19,061 --> 00:02:25,884
-We run the examiner and the underwriter. External revenue is zero, because our own buyer is counted as internal.
+00:02:19,061 --> 00:02:35,441
+We run the examiner and the underwriter. External revenue is zero in the end to end runs, because our own buyer is internal. One purchase from a second account we created booked three point six five million tinybars as external, which shows the ledger works but is not an independent customer.
 
 24
-00:02:25,934 --> 00:02:33,103
+00:02:35,491 --> 00:02:42,660
 The defense is rule based, ENS is a local projection and not claimed as on chain, and the top-up has run live once.
 
 25
-00:02:33,153 --> 00:02:40,320
+00:02:42,710 --> 00:02:49,877
 That is Brood. It builds it, proves it, backs it, and buries it. The code and all run logs are in the repository.

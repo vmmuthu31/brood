@@ -1,0 +1,33 @@
+# Live purchase from an account outside our own set (2026-12-06). pnpm serve running; pnpm buy with BUYER_ID/BUYER_KEY of that account.
+# That account (0.0.11763167) was created by the team, so it is ledger-external, NOT an independent customer.
+
+service 3d8a6285-31f8-4e13-adc5-b0b5aaf1d881 quoted: income 6500000 meets the threshold 6187244 (cost 5156037 plus 2000 bps margin) (warranty: the USD value of 3500000 tinybars when the cover is issued, capped at 100000000 tinybars)
+exam: revealing the hidden cases (attempt 1)
+exam not finished: HTTP 502 {"error":"build unavailable, send the cases again","state":"red_team"}
+exam: revealing the hidden cases (attempt 2)
+exam passed
+activation paid: 3500000 tinybars to 0.0.11748366
+  settlement 0.0.7162784@1796566373.974253567
+  https://hashscan.io/testnet/transaction/0.0.7162784-1796566373-974253567
+waiting for the warranty cover to be issued
+waiting for the warranty cover to be issued
+waiting for the warranty cover to be issued
+call paid: 150000 tinybars to 0.0.11748366
+  settlement 0.0.7162784@1796566389.722860590
+  https://hashscan.io/testnet/transaction/0.0.7162784-1796566389-722860590
+answer: {"account":"0.0.3","balance":202099414039692}
+confirmed: GET http://127.0.0.1:4020/requests/3d8a6285-31f8-4e13-adc5-b0b5aaf1d881 state=alive totals={"externalRevenue":"3650000","externalCosts":"0","internalIn":"0","internalCosts":"1099274","capital":"0","netMargin":"2550726","deposited":"0"}
+
+# then pnpm publish-books (serve stopped):
+capital entries booked now: 0
+HCS topic https://hashscan.io/testnet/topic/0.0.11748429
+network fee entries booked now: 7
+network fees total=61342599 tinybars
+underwriter capital entries booked now: 0
+HCS topic https://hashscan.io/testnet/topic/0.0.11748433
+underwriter network fee entries booked now: 7
+published 5 messages to topic 0.0.11748429
+published 7 messages to topic 0.0.11748433
+missing=[] unmatched=[]
+underwriter: missing=[] unmatched=[]
+vault: missing=[] unmatched=[]
