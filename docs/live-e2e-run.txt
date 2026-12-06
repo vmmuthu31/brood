@@ -1,0 +1,47 @@
+
+> brood@ e2e /Users/barfi/Downloads/agenticmarkets
+> node --env-file=.env scripts/e2e.ts
+
+capital entries booked now: 0
+HCS topic https://hashscan.io/testnet/topic/0.0.11748429
+network fee entries booked now: 0
+underwriter capital entries booked now: 0
+HCS topic https://hashscan.io/testnet/topic/0.0.11748433
+service e380fa3c-cf30-4211-96ad-2552406be1b0 quoted: income 2000000 meets the threshold 800160 (cost 666800 plus 2000 bps margin) (warranty: the USD value of 1000000 tinybars when the cover is issued, capped at 100000000 tinybars)
+exam: revealing the hidden cases (attempt 1)
+meter: completion failed: LLM request failed: TimeoutError
+meter: completion failed: LLM request failed: TimeoutError
+gateway: repair of e380fa3c-cf30-4211-96ad-2552406be1b0 could not finish: inference e380fa3c-cf30-4211-96ad-2552406be1b0:repair:1:1: meter answered HTTP 503
+exam not finished: HTTP 502 {"error":"build unavailable, send the cases again","state":"red_team"}
+exam: revealing the hidden cases (attempt 2)
+meter: completion failed: LLM request failed: TimeoutError
+exam passed
+activation paid: 1000000 tinybars to 0.0.11748366
+  settlement 0.0.7162784@1796556136.683237746
+  https://hashscan.io/testnet/transaction/0.0.7162784-1796556136-683237746
+waiting for the warranty cover to be issued
+waiting for the warranty cover to be issued
+waiting for the warranty cover to be issued
+call paid: 50000 tinybars to 0.0.11748366
+  settlement 0.0.7162784@1796556147.340336222
+  https://hashscan.io/testnet/transaction/0.0.7162784-1796556147-340336222
+answer: {"account":"0.0.3","balance":202099146972747}
+confirmed: GET http://127.0.0.1:51848/requests/e380fa3c-cf30-4211-96ad-2552406be1b0 state=alive totals={"externalRevenue":"0","externalCosts":"0","internalIn":"1050000","internalCosts":"166794","capital":"0","netMargin":"-166794","deposited":"0"}
+after the first retest: state=alive
+underwriter network fee entries booked now: 21
+published 6 messages to topic 0.0.11748429
+published 9 messages to topic 0.0.11748433
+ENS svc-e380fa3ccf30.brood.eth: HTTP 200 {"name":"svc-e380fa3ccf30.brood.eth","source":"local projection, not on-chain","revoked":false,"endpoint":"http://127.0.0.1:51848/services/e380fa3c-cf30-4211-96ad-2552406be1b0","health":"alive","cover":{"status":"covered","coverId":"0x6d01c5340d6f684381b88929f6b6c4cf00a55e9f32fa3f5cca2c0f748cdb3f4e","coverageUsdE8":"48926","expiry":1796642550,"capTinybars":"100000000"},"payee":"0.0.11748366"}
+  out premium 66794 tinybars internal 0.0.11748366@1796556140.921395639
+  in premium 66794 tinybars internal 0.0.11748366@1796556140.921395639
+  out inference 100000 tinybars internal 0.0.7162784@1796555920.030434775
+  in activation 1000000 tinybars internal 0.0.7162784@1796556136.683237746
+  out premium 66794 tinybars internal 0.0.11748366@1796556140.921395639
+  in call 50000 tinybars internal 0.0.7162784@1796556147.340336222
+state=alive
+externalRevenue=0
+network fees total=48765037 tinybars
+foundry: missing=[] unmatched=[]
+underwriter: missing=[] unmatched=[]
+vault: missing=[] unmatched=[]
+EXIT 0

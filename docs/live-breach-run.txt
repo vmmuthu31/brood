@@ -1,0 +1,52 @@
+
+> brood@ e2e /Users/barfi/Downloads/agenticmarkets
+> node --env-file=.env scripts/e2e.ts --breach
+
+capital entries booked now: 0
+HCS topic https://hashscan.io/testnet/topic/0.0.11748429
+network fee entries booked now: 7
+underwriter capital entries booked now: 0
+HCS topic https://hashscan.io/testnet/topic/0.0.11748433
+service 34ad9a44-8f57-4abd-a89d-959beebf43c8 quoted: income 2000000 meets the threshold 796912 (cost 664094 plus 2000 bps margin) (warranty: the USD value of 1000000 tinybars when the cover is issued, capped at 100000000 tinybars)
+exam: revealing the hidden cases (attempt 1)
+meter: completion failed: LLM request failed: TimeoutError
+meter: completion failed: LLM request failed: TimeoutError
+gateway: repair of 34ad9a44-8f57-4abd-a89d-959beebf43c8 could not finish: inference 34ad9a44-8f57-4abd-a89d-959beebf43c8:repair:1:1: meter answered HTTP 503
+exam not finished: HTTP 502 {"error":"build unavailable, send the cases again","state":"red_team"}
+exam: revealing the hidden cases (attempt 2)
+meter: completion failed: LLM request failed: TimeoutError
+exam passed
+activation paid: 1000000 tinybars to 0.0.11748366
+  settlement 0.0.7162784@1796556451.643074460
+  https://hashscan.io/testnet/transaction/0.0.7162784-1796556451-643074460
+waiting for the warranty cover to be issued
+waiting for the warranty cover to be issued
+waiting for the warranty cover to be issued
+call paid: 50000 tinybars to 0.0.11748366
+  settlement 0.0.7162784@1796556465.890397145
+  https://hashscan.io/testnet/transaction/0.0.7162784-1796556465-890397145
+answer: {"account":"0.0.3","balance":202099194480128}
+confirmed: GET http://127.0.0.1:52160/requests/34ad9a44-8f57-4abd-a89d-959beebf43c8 state=alive totals={"externalRevenue":"0","externalCosts":"0","internalIn":"1050000","internalCosts":"164092","capital":"0","netMargin":"-164092","deposited":"0"}
+after the first retest: state=alive
+source broken; waiting 900 s for the next retest
+after the second retest: state=quarantined
+waiting 60 s to confirm
+after the confirmation: state=retired
+underwriter network fee entries booked now: 13
+published 5 messages to topic 0.0.11748429
+published 18 messages to topic 0.0.11748433
+ENS svc-34ad9a448f57.brood.eth: HTTP 410 {"name":"svc-34ad9a448f57.brood.eth","source":"local projection, not on-chain","revoked":true,"error":"this name was revoked: its service is retired or refunded"}
+  out premium 64092 tinybars internal 0.0.11748366@1796556459.014493297
+  in premium 64092 tinybars internal 0.0.11748366@1796556459.014493297
+  out payout 994565 tinybars internal 0.0.11734484@1796557460.528101924
+  out inference 100000 tinybars internal 0.0.7162784@1796556241.528768791
+  in activation 1000000 tinybars internal 0.0.7162784@1796556451.643074460
+  out premium 64092 tinybars internal 0.0.11748366@1796556459.014493297
+  in call 50000 tinybars internal 0.0.7162784@1796556465.890397145
+state=retired
+externalRevenue=0
+network fees total=52239774 tinybars
+foundry: missing=[] unmatched=[]
+underwriter: missing=[] unmatched=[]
+vault: missing=[] unmatched=[]
+EXIT 0

@@ -83,7 +83,7 @@ try {
     return b > 0n ? b : undefined;
   });
   console.log(`   mirror balance of the vault: ${held} tinybars (1 HBAR = ${ONE_HBAR})`);
-  const state = await vault.state();
+  const state = await poll('vault state', () => vault.state());
   console.log(`   state: balance=${state.balance} required=${state.required} priceE8=${state.priceE8} updatedAt=${state.updatedAt}`);
 
   console.log('3. issue a cover worth half an HBAR to the buyer');
@@ -94,7 +94,7 @@ try {
   await vault.issue(issueTx, { coverId, beneficiary, coverageUsdE8, expiry: Math.floor(Date.now() / 1000) + 3600 });
   console.log(`   ${hashscanTx(issueTx)}`);
   const issuedAt = await poll('the issue', () => vault.consensusTimeOf(issueTx));
-  const required = (await vault.state()).required;
+  const required = (await poll('vault state', () => vault.state())).required;
   // required = ceil(coverage * unitsPerHbar * 1.5 / price): with the assumed units, 0.75 HBAR in tinybars.
   console.log(`   required after issue: ${required} (expected about ${(ONE_HBAR * 3n) / 4n} if unitsPerHbar = ${VAULT_UNITS_PER_HBAR})`);
 
