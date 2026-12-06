@@ -10,11 +10,11 @@ Stage 2 changes how a service is built and judged: the model now writes a small 
 
 | | |
 |---|---|
-| Built | Request, quote, build, Red Team, repair, exam, activation, paid calls, ledger, network fee booking, HCS publication, reconciliation, buyer kit, sandboxed code specs, per-tier paid meter, economy policy (applied by `serve` and `e2e`), examiner v2 with signed verdicts, pre-registered benchmark; stage 3: WarrantyVault contract, Underwriter with rule-based pricing and capacity, cover at activation, retests, breach signing, payout, expiry, three ledgers (Foundry, Underwriter, vault); stage 4 groundwork: Underwriter decision engine with replayed baseline, vault defense run by the warranty worker (rule-based fallback only, top-ups only), ENS subname registry, live dashboard |
+| Built | Request, quote, build, Red Team, repair, exam, activation, paid calls, ledger, network fee booking, HCS publication, reconciliation, buyer kit, sandboxed code specs, per-tier paid meter, economy policy (applied by `serve` and `e2e`), examiner v2 with signed verdicts, pre-registered benchmark; stage 3: WarrantyVault contract, Underwriter with rule-based pricing and capacity, cover at activation, retests, breach signing, payout, expiry, three ledgers (Foundry, Underwriter, vault); stage 4 groundwork: Underwriter decision engine with replayed baseline, vault defense run by the warranty worker (rule-based fallback only, top-ups only), ENS subname registry as a local projection (not on-chain) synced after each warranty tick and served at `GET /ens/:name`, buyer kit by name, live dashboard |
 | Tested | Offline only, with a fake facilitator, mirror node, model, topic submission and vault (`pnpm test`); the contract on an in-process EVM; the offline benchmark (`pnpm benchmark:run`) |
 | Read-only against the live testnet | The mirror node and the price oracle (`docs/probe-results.md`); the example request's exam passed against the live mirror node with a hand-written service on 2026-12-03 |
 | Not yet run | Any payment or write on the live testnet (`pnpm probe`, `pnpm vault:probe`, `pnpm vault:deploy`, `pnpm vault:deposit`, `pnpm e2e`, `pnpm benchmark:register` with an HCS anchor), the live facilitator for settlement, a real model, the live benchmark, a purchase by an outside team |
-| Not built | On-chain scheduled expiry (HIP-1215); a model choosing the vault defense (only the rule-based fallback is wired); a swap adapter; live price-shock top-ups and swaps against a second vault; buyer flow through an ENS name on testnet |
+| Not built | On-chain scheduled expiry (HIP-1215); a model choosing the vault defense (only the rule-based fallback is wired); a swap adapter; live price-shock top-ups and swaps against a second vault; any on-chain ENS: the Sepolia backend in `src/registry/ens.ts` is unverified and not wired (see "ENS registry") |
 
 State names come from the full design. `bonded` means only "passed the exam": the service posts no bond. Collateral exists from stage 3, but it is the Underwriter's, reserved when the activation is asked for and held in the vault once the cover is issued (see "The warranty"). `refunded` means "failed for good": no money moves, because nothing is paid before the exam.
 
@@ -212,10 +212,20 @@ pnpm benchmark:run --live              # also runs every request through the rea
 
 - **Underwriter decision engine** (`src/underwriter/decisions.ts`, `agent.ts`, `replay.ts`, `swap.ts`): the defense evaluates vault solvency, computes legal candidate actions with exact costs and resulting collateral ratios, can let a model choose among them, enforces guardrails, and executes top-ups. In the app only the rule-based fallback chooses and only top-ups run (see "Vault defense"); `swap.ts` holds the quote checks for a SaucerSwap swap (pool depth, slippage) but no adapter that could execute one.
 - **Proof of smartness replay** (`src/underwriter/replay.ts`), **simulated, not live**: one fixed price-shock scenario is replayed offline through the Underwriter agent (the same `computeCandidates` and `fallbackChoice` as the app) and a fixed-rule baseline that tops up only after a breach. Both start from the same vault, reserve and cover requests, and both are judged by one rule: a breach is a step where the vault balance is below the vault contract's minimum (15,000 bps of the value of cover sold, at that step's price). It also reports steps below 100% of coverage value, covers sold and refused, capital used, premiums earned and the minimum ratio, and the summary says per metric which side did better, including where the agent is worse or equal. On the shipped scenario the agent has 0 breaches to the baseline's 2, but sells 1 cover to the baseline's 3 (and earns less in premiums): it is safer because it sold less. The replay uses its own pinned guardrails (`REPLAY_GUARDRAILS`: 0.05 HBAR per action, 0.2 HBAR a day, sized to its small scenario), not the app's defaults; the baseline is not bound by guardrails, only by its reserve. The dashboard labels the section simulated.
-- **ENS subname registry** (`src/registry/ens.ts`): one subname per service under a parent name, with role-restricted text records (endpoint, health, coverage, payee) and automatic revocation on retire; Hedera stays authoritative, ENS is a projection.
+- **ENS subname registry** (`src/registry/ens.ts`), a **local projection, not on-chain**: see "ENS registry" below.
 - **Live dashboard** (`src/dashboard/view.ts`): `GET /dashboard`, `GET /dashboard/data` and `GET /replay` on the gateway.
 
-Stage 4's remaining line is live execution: real top-ups or swaps on a second vault, on-chain scheduled expiry, and a buyer going through an ENS name on testnet.
+Stage 4's remaining line is live execution: real top-ups or swaps on a second vault, on-chain scheduled expiry, and a buyer going through an ENS name on chain.
+
+### ENS registry
+
+- **What runs is a local projection, not on-chain.** With the warranty, `serve` (and `e2e`) keep an in-memory ENS registry: one subname per service under `ENS_PARENT` (default `brood.eth`), `svc-<first 12 characters of the id>.brood.eth`, with text records `brood.endpoint`, `brood.health`, `brood.cover` (`{"status":"covered", coverId, coverageUsdE8, expiry, capTinybars}` or `{"status":"uncovered", …}`) and `brood.payee`. No ENS contract is written and nothing is on Sepolia or mainnet.
+- **Hedera is authoritative.** The projection is rebuilt from the kernel's state at the start and after every warranty tick, from scratch, and swapped in only once whole, so a restart loses nothing. A retired or refunded service's name is revoked and resolves to nothing.
+- **Its failures stop nothing.** A failed sync keeps the last good projection and is reported at once, then at most once an hour while the same failure lasts; sales, retests, payouts and ticks go on.
+- **Role limits** are enforced by the backend on every write: the service role writes only the endpoint, the Examiner only health, the Underwriter only cover, and only the parent registers and revokes. In the local projection all roles are played by the same process, so this is a check on the code, not a separation of keys.
+- `GET /ens/:name` serves a name's records with `"source": "local projection, not on-chain"` (410 for a revoked name, 404 for an unknown one). The dashboard labels the ENS column the same way.
+- The buyer kit takes a name alone: `pnpm buy --name svc-….brood.eth --url http://<gateway> --max-price <tinybars> [--call '{"account":"0.0.3"}'] [--payee 0.0.<operator account>]`. It refuses, paying nothing, a name that is revoked or unknown, a service that is not `alive`, uncovered, or whose cover has expired, an endpoint on another host than the gateway, a payee other than `--payee`, or a price above `--max-price`; otherwise it pays for one call. The records come from the gateway itself, so the name adds a check, not trust: the payee is still the gateway's word unless you pass `--payee`.
+- **The Sepolia backend (`sepoliaEnsBackend`) is unverified and not wired; it has never run.** Checked against the public ENS docs on 2026-12-06: the address it uses, `0xd4eb…8b4`, is the ENSv2 ETHRegistry on Sepolia, a PermissionedRegistry whose documented calls are `register(label, owner, registry, resolver, roleBitmap, expiry)`, `unregister`, `setResolver`, keyed by labelhash; the backend instead calls the ENSv1 `setSubnodeOwner(bytes32,bytes32,address)`, which the docs do not list for it, and passes `namehash(label)` where even ENSv1 takes `keccak256(label)`. The ENSv2 resolver's `setText` appears in the official tutorial as `setText(bytes name, …)`, not the `bytes32 node` form the backend uses. We do not own `brood.eth` on Sepolia. `ENS_BACKEND` accepts only `local`.
 
 ## Setup
 
@@ -249,6 +259,8 @@ Needs Node 26 or newer and pnpm 10.
 | `VAULT_EVM_ADDRESS` | optional | Only if `vault:deploy` says the vault's address is not the long-zero form of its id |
 | `UNDERWRITER_TOPIC_ID` | serve, e2e, publish-books | The Underwriter's own HCS topic, for its ledger, the vault's ledger and its underwriting and retest notes. Leave empty the first time; must differ from `TOPIC_ID` |
 | `DEFENSE_TARGET_BUFFER_BPS`, `DEFENSE_MAX_ACTION_TINYBARS`, `DEFENSE_DAILY_CAP_TINYBARS`, `DEFENSE_MAX_SLIPPAGE_BPS`, `DEFENSE_MIN_POOL_DEPTH_TINYBARS` | optional | The vault defense's guardrails. Default `12000` (120 % of required), `200000000` (2 HBAR), `1000000000` (10 HBAR), `200`, `500000000` |
+| `ENS_PARENT` | optional | The parent of the services' names in the local ENS projection. Default `brood.eth` |
+| `ENS_BACKEND` | optional | Only `local` is accepted: the Sepolia backend is unverified and not wired |
 | `DATA_DIR`, `GATEWAY_HOST`, `GATEWAY_PORT`, `METER_PORT` | optional | Default `data`, `127.0.0.1`, `4020`, `4021` |
 
 ## Run
@@ -308,7 +320,7 @@ buyer kit ──x402──> gateway ──> pipeline ──> event store (append
 
 | Path | Role |
 |---|---|
-| `src/gateway` | HTTP API: `POST /requests`, `POST /requests/:id/exam`, `POST /requests/:id/activate` (paid), `GET /services/:id` (paid), `GET /services/:id/warranty`, `GET /requests/:id`, `GET /books` |
+| `src/gateway` | HTTP API: `POST /requests`, `POST /requests/:id/exam`, `POST /requests/:id/activate` (paid), `GET /services/:id` (paid), `GET /services/:id/warranty`, `GET /requests/:id`, `GET /books`, `GET /ens/:name` (local ENS projection, not on-chain), `GET /dashboard` |
 | `contracts` | `WarrantyVault.sol` and its compiled artifact (`pnpm compile`) |
 | `src/underwriter` | Pricing and capacity rules, and the Underwriter: reserve, premium, cover |
 | `src/vault` | Breach signature, vault client (writes through HAPI, reads through the mirror node), deployment |
@@ -320,6 +332,7 @@ buyer kit ──x402──> gateway ──> pipeline ──> event store (append
 | `src/meter` | Our paid inference endpoint (two tiers) and its client, which signs only the exact price to the meter |
 | `src/payments` | x402 client and server, HBAR only |
 | `src/ledger` | Ledger, HCS publication, capital and fee booking, reconciliation |
+| `src/registry` | The ENS projection (local, not on-chain) and the unverified, unwired Sepolia backend |
 | `src/buyer`, `src/app`, `scripts` | Buyer kit and wiring |
 | `benchmark` | Manifest, references and mutants, registration, report |
 

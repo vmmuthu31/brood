@@ -17,6 +17,8 @@ export interface DashboardSnapshot {
   /** Only where covers are sold. */
   coverageCapTinybars?: string;
   books: Record<string, string>;
+  /** Where the ENS records come from ("local projection, not on-chain"); absent when none is projected. */
+  ensSource?: string;
   economy: { mode: string; marginBps: number; allowRepair: boolean; accept: boolean };
   services: Array<{
     id: string;
@@ -44,6 +46,7 @@ export async function buildDashboardSnapshot(opts: {
   ledger: Ledger;
   foundryId: string;
   underwriter?: Underwriter;
+  ensSource?: string;
 }): Promise<DashboardSnapshot> {
   const books = opts.ledger.books();
   const econ = economy(books, DEFAULT_ECONOMY_CONFIG);
@@ -71,6 +74,7 @@ export async function buildDashboardSnapshot(opts: {
     generatedAt: new Date().toISOString(),
     foundryId: opts.foundryId,
     ...(opts.underwriter !== undefined && { coverageCapTinybars: MAX_COVER_TINYBARS.toString() }),
+    ...(opts.ensSource !== undefined && { ensSource: opts.ensSource }),
     books: decimals(books) as Record<string, string>,
     economy: { mode: econ.mode, marginBps: econ.marginBps, allowRepair: econ.allowRepair, accept: econ.accept },
     services,
@@ -137,7 +141,7 @@ export function renderDashboardHtml(): string {
   </section>
 
   <section>
-    <h2>Services &amp; ENS Projection</h2>
+    <h2>Services &amp; ENS Projection <span class="sub" id="ens-source">(local projection, not on-chain)</span></h2>
     <table>
       <thead><tr><th>Service</th><th>ENS Name</th><th>State</th><th>Verdict</th><th>Cover</th><th>Price/Call</th><th>Need</th></tr></thead>
       <tbody id="services"></tbody>
@@ -164,6 +168,7 @@ async function load() {
   document.getElementById('books').innerHTML = cards.map(([k, v, cls]) =>
     '<div class="card"><div class="label">' + k + '</div><div class="val ' + cls + '">' + v + '</div></div>'
   ).join('');
+  document.getElementById('ens-source').textContent = d.ensSource ? '(' + d.ensSource + ')' : '(names only: no ENS records are projected)';
   document.getElementById('replay-summary').textContent = 'Simulated: ' + d.replay.scenario + ' — ' + d.replay.summary;
   const rows = [d.replay.agent, d.replay.baseline].map(r =>
     '<tr><td><strong>' + r.mode + '</strong></td><td>' + r.breaches + '</td><td>' + r.underfundedSteps + '</td><td>' + r.coversSold + '</td><td>' + r.coversRefused + '</td><td>' + r.haltedTicks +
@@ -173,7 +178,7 @@ async function load() {
   document.getElementById('services').innerHTML = d.services.length === 0
     ? '<tr><td colspan="7" class="sub">No services requested yet.</td></tr>'
     : d.services.map(s =>
-      '<tr><td><code>' + s.id.slice(0, 8) + '…</code></td><td><code>' + s.ensName + '</code></td>' +
+      '<tr><td><code>' + s.id.slice(0, 8) + '…</code></td><td><code>' + s.ensName + '</code>' + (s.state === 'retired' || s.state === 'refunded' ? ' (revoked)' : '') + '</td>' +
       '<td><span class="pill">' + s.state + '</span></td><td>' + (s.verdict || '—') + '</td>' +
       '<td>' + (s.coverStatus ? s.coverStatus + ' (USD value of ' + fmt(s.coverTinybars) + ' at issue)' : '—') + '</td>' +
       '<td>' + fmt(s.pricePerCall) + '</td><td>' + s.need.slice(0, 60) + '</td></tr>'

@@ -25,6 +25,23 @@ export interface Config {
   topicId: string | undefined;
   /** Present when the Underwriter is configured: then its account and the vault are among ownAccounts. */
   warranty?: WarrantyConfig;
+  /** The parent of the services' ENS subnames in the local projection (ENS_PARENT, default brood.eth). */
+  ensParent: string;
+}
+
+/** A parent name the projection can put subnames under: two to five lower-case labels. */
+const ENS_PARENT = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,4}$/;
+
+/**
+ * ENS_PARENT, checked, and ENS_BACKEND, which may only be local: the Sepolia backend is unverified and not wired.
+ */
+export function ensFrom(env: Env): string {
+  if (env.ENS_BACKEND && env.ENS_BACKEND !== 'local') {
+    throw new Error('ENS_BACKEND can only be local: the Sepolia ENS backend is unverified and not wired (see the README)');
+  }
+  const parent = env.ENS_PARENT || 'brood.eth';
+  if (!ENS_PARENT.test(parent)) throw new Error('ENS_PARENT is not a lower-case ENS name such as brood.eth');
+  return parent;
 }
 
 type Env = Record<string, string | undefined>;
@@ -63,6 +80,7 @@ export function configFrom(env: Env, alsoRequired: string[] = []): Config {
     dataDir: env.DATA_DIR || 'data',
     topicId: env.TOPIC_ID || undefined,
     ...(warranty && { warranty }),
+    ensParent: ensFrom(env),
   };
 }
 

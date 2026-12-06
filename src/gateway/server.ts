@@ -17,6 +17,7 @@ import { type EventStore, hashOf } from '../kernel/events.ts';
 import type { Books, Entry, Ledger } from '../ledger/ledger.ts';
 import { MAX_TINYBARS_PER_PAYMENT, readReceipt } from '../payments/x402-client.ts';
 import { paidRoute, resourceServer } from '../payments/x402-server.ts';
+import type { EnsBackend } from '../registry/ens.ts';
 import { MappingError, ParamError, SourceError } from '../sources/fetcher.ts';
 import { MAX_COVER_TINYBARS } from '../underwriter/policy.ts';
 import { activationPaidOf, recordActivationPaid, type Underwriter } from '../underwriter/agent.ts';
@@ -58,7 +59,15 @@ export interface GatewayDeps extends Omit<PipelineDeps, 'askLimit'> {
   warranty?: { store: EventStore; vault: Vault };
   /** The books GET /books serves, by owner. Default: the Foundry's ledger alone. */
   books?: () => Record<string, Books>;
+  /**
+   * The ENS projection GET /ens/:name reads, and how it is described (the local one: "local projection, not
+   * on-chain"). Without it GET /ens/:name says none is projected.
+   */
+  ens?: { source: string; backend: () => EnsBackend | undefined };
 }
+
+/** An ENS name as the registry writes them: lower-case labels of letters, digits and hyphens. */
+const ENS_NAME = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,4}$/;
 
 /**
  * The real x402 paywall: exactly amount tinybars of HBAR to payTo, settled only after a response
@@ -486,12 +495,42 @@ export function gatewayApp(deps: GatewayDeps): Express {
     res.json(Object.fromEntries(Object.entries(deps.books()).map(([owner, books]) => [owner, decimals(books)])));
   });
 
+  // Free: the records a buyer checks before paying a name. Read from the projection, which Hedera's state drives.
+  app.get('/ens/:name', async (req, res) => {
+    const backend = deps.ens?.backend();
+    if (deps.ens === undefined || backend === undefined) {
+      return void res.status(404).json({ error: 'no ENS registry is projected here (it runs with the warranty)' });
+    }
+    const { source } = deps.ens;
+    const name = String(req.params.name);
+    if (!ENS_NAME.test(name)) return void res.status(400).json({ error: 'not an ENS name' });
+    try {
+      if (await backend.isRevoked(name)) {
+        return void res.status(410).json({ name, source, revoked: true, error: 'this name was revoked: its service is retired or refunded' });
+      }
+      if (!(await backend.exists(name))) return void res.status(404).json({ name, source, error: 'no such name' });
+      const [endpoint, health, cover, payee] = await Promise.all(
+        (['brood.endpoint', 'brood.health', 'brood.cover', 'brood.payee'] as const).map((k) => backend.getText(name, k)),
+      );
+      let parsed: unknown = cover ?? null;
+      try {
+        parsed = cover === undefined ? null : JSON.parse(cover);
+      } catch {
+        // Served as the text it is.
+      }
+      res.json({ name, source, revoked: false, endpoint: endpoint ?? null, health: health ?? null, cover: parsed, payee: payee ?? null });
+    } catch (error) {
+      report(`ENS read of ${name} failed: ${messageOf(error)}`);
+      res.status(503).json({ name, source, error: 'the ENS projection could not be read' });
+    }
+  });
+
   app.get('/dashboard', (_req, res) => {
     res.type('html').send(renderDashboardHtml());
   });
 
   app.get('/dashboard/data', async (_req, res) => {
-    res.json(await buildDashboardSnapshot({ store, ledger, foundryId: deps.foundryId, underwriter }));
+    res.json(await buildDashboardSnapshot({ store, ledger, foundryId: deps.foundryId, underwriter, ...(deps.ens && { ensSource: deps.ens.source }) }));
   });
 
   app.get('/replay', async (_req, res) => {

@@ -921,6 +921,8 @@ describe('the warranty, end to end, offline', () => {
 
     expect(result.problems).toEqual([]);
     expect(result.state).toBe('retired');
+    // The ENS projection followed the kernel: the retired service's name is revoked.
+    expect(result.warranty!.ens).toMatchObject({ status: 410, body: { revoked: true, source: 'local projection, not on-chain' } });
     const states = loadServiceHistory(result.serviceId);
     expect(states).toEqual(expect.arrayContaining(['alive', 'quarantined', 'settled', 'retired']));
     expect(states.indexOf('quarantined')).toBeLessThan(states.indexOf('settled'));
@@ -969,6 +971,11 @@ describe('the warranty, end to end, offline', () => {
     expect(result.problems).toEqual([]);
     expect(result.state).toBe('alive');
     expect(result.warranty!.cover).toMatchObject({ beneficiary: BUYER_EVM, coverageUsdE8: (request.activationFee * PRICE) / E8 });
+    // The ENS projection, synced after the tick, resolves the name to the alive, covered service.
+    expect(result.warranty!.ens).toMatchObject({
+      status: 200,
+      body: { revoked: false, health: 'alive', payee: FOUNDRY, source: 'local projection, not on-chain', cover: { status: 'covered', coverId: result.warranty!.cover!.coverId } },
+    });
     expect(result.warranty!.vault.entries.filter((e) => e.kind === 'payout')).toEqual([]);
     expect(w.uwMessages.map((m) => JSON.parse(m)).filter((m) => m.type === 'retest').map((m) => m.outcome)).toEqual(['pass']);
   }, 60_000);

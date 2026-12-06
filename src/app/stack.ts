@@ -21,12 +21,13 @@ import { lockDataDir } from './lock.ts';
 import { infer, meterFetch } from '../meter/client.ts';
 import { meterApp } from '../meter/server.ts';
 import { resourceServer } from '../payments/x402-server.ts';
+import { DEFAULT_PARENT_NAME, type EnsProjection, LOCAL_PROJECTION, localEnsProjection } from '../registry/ens.ts';
 import type { Fetcher } from '../sources/fetcher.ts';
 import { type Underwriter, underwriter } from '../underwriter/agent.ts';
 import { DEFAULT_GUARDRAILS, defense, type Guardrails, mirrorReserve } from '../underwriter/decisions.ts';
 import { breachSigner } from '../vault/breach.ts';
 import type { Vault } from '../vault/client.ts';
-import { warrantyTick, type WarrantyDeps } from '../warranty/worker.ts';
+import { WAIT_REPORT_EVERY_MS, warrantyTick, type WarrantyDeps } from '../warranty/worker.ts';
 
 /** What the Foundry pays our meter for one completion, in tinybars. */
 export const METER_PRICE = 100_000n;
@@ -80,6 +81,11 @@ export interface StackOptions {
   warranty?: StackWarranty;
   /** The clock in milliseconds, shared by the gateway, the Underwriter and the warranty worker. */
   now?: () => number;
+  /**
+   * The parent of the services' ENS subnames (ENS_PARENT). With the warranty, a local ENS projection (not
+   * on-chain) is rebuilt from kernel state at the start and after each warranty tick, and served at GET /ens/:name.
+   */
+  ensParent?: string;
 }
 
 export interface Stack {
@@ -94,8 +100,13 @@ export interface Stack {
     store: EventStore;
     ledger: Ledger;
     vaultLedger: Ledger;
-    /** One pass of the warranty worker; shares a pass already running. Problems are reported, not thrown. */
+    /**
+     * One pass of the warranty worker, then a sync of the ENS projection; shares a pass already running.
+     * Problems are reported, not thrown, and an ENS failure stops nothing.
+     */
     tick: () => Promise<void>;
+    /** The ENS projection: a local projection, not on-chain. */
+    ens: EnsProjection;
   };
   /**
    * Stops listening, waits up to drainMs for the requests under way, then cuts what is left. The
@@ -203,7 +214,9 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
   const payStrong = meterFetch(foundry.id, foundry.key, { meterId, price: METER_PRICE_STRONG });
 
   const w = o.warranty;
-  let warranty: (NonNullable<Stack['warranty']> & { deps: WarrantyDeps }) | undefined;
+  // Built once the gateway's address is known. Hedera is authoritative; this only projects it.
+  const registry: { ens?: EnsProjection } = {};
+  let warranty: (Omit<NonNullable<Stack['warranty']>, 'ens'> & { deps: WarrantyDeps }) | undefined;
   if (w !== undefined) {
     const data = openWarrantyData(o.dataDir, [...own, w.underwriterId, w.vault.vaultId]);
     const report = w.report ?? ((m: string) => console.error(`warranty: ${m}`));
@@ -226,9 +239,14 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
       // Built here from the examiner key; the worker only ever sees the signer.
       breachSigner: breachSigner(o.examinerKey), now, report, defend: () => defended.run(),
     };
+    const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
     warranty = {
       ...data, underwriter: uw, deps,
-      tick: () => warrantyTick(deps).catch((error: unknown) => report(`tick failed: ${error instanceof Error ? error.message : String(error)}`)),
+      // The projection syncs after the pass, whatever became of it, and its failure is reported, never thrown.
+      tick: () => warrantyTick(deps)
+        .catch((error: unknown) => report(`tick failed: ${why(error)}`))
+        .then(() => registry.ens?.sync())
+        .catch((error: unknown) => report(`ENS projection sync failed: ${why(error)}`)),
     };
   }
 
@@ -266,6 +284,7 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
         ...(warranty && {
           underwriter: warranty.underwriter,
           warranty: { store: warranty.store, vault: warranty.deps.vault },
+          ens: { source: LOCAL_PROJECTION, backend: () => registry.ens?.backend() },
           books: () => ({ foundry: ledger.books(), underwriter: warranty.ledger.books(), vault: warranty.vaultLedger.books() }),
         }),
       }),
@@ -280,6 +299,13 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
   let timer: ReturnType<typeof setInterval> | undefined;
   let last: Promise<void> = Promise.resolve();
   if (warranty !== undefined) {
+    const uw = warranty.underwriter;
+    registry.ens = localEnsProjection({
+      store, gatewayUrl: gateway.url, payee: foundry.id, coverOf: (id) => uw.coverOf(id),
+      parentName: o.ensParent ?? DEFAULT_PARENT_NAME, report: warranty.deps.report, now, reportEveryMs: WAIT_REPORT_EVERY_MS,
+    });
+    // Rebuilt at once after a start, so a restart serves the names before the first pass ends. It never throws.
+    await registry.ens.sync();
     const { tick } = warranty;
     const run = () => (last = tick());
     run();
@@ -296,6 +322,7 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
       warranty: {
         underwriter: warranty.underwriter, store: warranty.store, ledger: warranty.ledger, vaultLedger: warranty.vaultLedger,
         tick: () => (last = warranty.tick()),
+        ens: registry.ens!,
       },
     }),
     close: async (drainMs = 0) => {

@@ -10,6 +10,7 @@ import { bookCapital, publishPending, reconcileSettled, type Submit } from '../l
 import type { Books, Entry } from '../ledger/ledger.ts';
 import { payingFetch } from '../payments/x402-client.ts';
 import type { Fetcher } from '../sources/fetcher.ts';
+import { DEFAULT_PARENT_NAME, serviceSubname } from '../registry/ens.ts';
 import type { Cover } from '../underwriter/agent.ts';
 import { CONFIRM_DELAY_MS, RETEST_INTERVAL_MS } from '../warranty/worker.ts';
 import { differences, topicFor } from './publish.ts';
@@ -62,6 +63,8 @@ export interface Report {
     cover: Cover | undefined;
     underwriter: { entries: Booked; books: Books }; // the whole ledger
     vault: { entries: Booked; books: Books };
+    /** What GET /ens/:name answered for the service's name at the end (a local projection, not on-chain). */
+    ens: { name: string; status: number; body: Record<string, unknown> };
   };
   /** Every way the run differs from what is expected. Empty if it does not. */
   problems: string[];
@@ -197,7 +200,15 @@ export async function runEndToEnd(o: EndToEnd): Promise<Report> {
     if (w !== undefined) {
       const uw = stack.warranty!;
       const cover = uw.underwriter.coverOf(serviceId);
+      const name = serviceSubname(serviceId, o.stack.ensParent ?? DEFAULT_PARENT_NAME);
+      const answer = await fetch(`${stack.gatewayUrl}/ens/${name}`).catch(() => undefined);
+      const ens = { name, status: answer?.status ?? 0, body: ((await answer?.json().catch(() => null)) ?? {}) as Record<string, unknown> };
+      log(`ENS ${name}: HTTP ${ens.status} ${JSON.stringify(ens.body)}`);
+      // Alive and covered: the name resolves. Retired: it is revoked.
+      if (expected === 'alive' && (ens.status !== 200 || ens.body.health !== 'alive')) problems.push(`ENS name ${name} does not resolve to an alive service (HTTP ${ens.status})`);
+      if (expected === 'retired' && ens.status !== 410) problems.push(`ENS name ${name} was not revoked (HTTP ${ens.status})`);
       warranty = {
+        ens,
         cover,
         underwriter: { entries: uw.ledger.entries(), books: uw.ledger.books() },
         vault: { entries: uw.vaultLedger.entries(), books: uw.vaultLedger.books() },

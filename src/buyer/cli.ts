@@ -3,6 +3,11 @@
 // the agreed payee, whatever the gateway asks for.
 //
 //   node --env-file=.env src/buyer/cli.ts <request.json> --url <gateway> --payee <foundry account>
+//
+// Or, given a name alone (ENS records served by the gateway: a local projection, not on-chain), it checks that
+// the name is not revoked, that its service is alive and covered, and pays for one call:
+//   node --env-file=.env src/buyer/cli.ts --name <svc-….brood.eth> --url <gateway> --max-price <tinybars>
+//     [--call '{"account":"0.0.3"}'] [--payee <account>]
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
@@ -11,6 +16,7 @@ import { z } from 'zod';
 import { Case, Exam, examSchema, HiddenCases } from '../foundry/examiner.ts';
 import { hashOf } from '../kernel/events.ts';
 import { hashscanAccount, hashscanTx } from '../payments/hashscan.ts';
+import { checkForBuyer } from '../registry/ens.ts';
 import { MAX_TINYBARS_PER_PAYMENT, type PaymentLimit, payingFetch, readReceipt } from '../payments/x402-client.ts';
 
 const EXAM_ATTEMPTS = 6;
@@ -255,14 +261,122 @@ export async function runBuyer(run: BuyerRun): Promise<Purchase> {
   return { serviceId: id, state: 'alive', data, payments };
 }
 
+export interface NameRun {
+  url: string; // of the gateway that serves the ENS records
+  name: string;
+  /** The most the buyer agrees to pay for the one call. */
+  maxPricePerCall: bigint;
+  /** The params of the call. */
+  call: Record<string, string>;
+  /** If given, the payee the records name must be this one. */
+  payee?: string;
+  payWith: (limit: PaymentLimit) => typeof fetch;
+  fetch?: typeof fetch;
+  log?: (line: string) => void;
+  now?: () => number;
+}
+
+/**
+ * Buys one call of a service found by its ENS name alone. Refuses, paying nothing, a name that is revoked or
+ * unknown, whose service is not alive, uncovered or out of cover, whose endpoint is on another host than the
+ * gateway, whose payee is not the agreed one, or whose price is above the limit.
+ */
+export async function buyByName(run: NameRun): Promise<{ serviceId: string; data: unknown; payment: { txId: string; amount: bigint } }> {
+  const { name, payWith, fetch: free = fetch, log = console.log, now = Date.now } = run;
+  const base = run.url.replace(/\/+$/, '');
+  const read = async (path: string) => readAnswer(await free(base + path, { redirect: 'error' }));
+  const nothing = 'Nothing was paid.';
+
+  const ens = await read(`/ens/${encodeURIComponent(name)}`);
+  if (ens.status === 410) throw new Error(`ENS name ${name} was revoked: its service is retired or refunded. ${nothing}`);
+  if (ens.status === 404) throw new Error(`ENS name ${name} was not found. ${nothing}`);
+  if (ens.status !== 200) throw new Error(`could not resolve ${name}: ${described(ens)}. ${nothing}`);
+  const r = ens.body;
+  if (r.source !== undefined) log(`resolved ${name} (${String(r.source)})`);
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+  let checked: ReturnType<typeof checkForBuyer>;
+  try {
+    checked = checkForBuyer(name, { endpoint: str(r.endpoint), health: str(r.health), cover: r.cover, payee: str(r.payee) }, now());
+  } catch (error) {
+    throw new Error(`${messageOf(error)}. ${nothing}`, { cause: error });
+  }
+  const { endpoint, payee } = checked;
+  // The records are a projection served by this gateway: what they point at is paid only on this gateway.
+  let target: URL;
+  try {
+    target = new URL(endpoint);
+  } catch {
+    throw new Error(`the endpoint of ${name} is not a URL. ${nothing}`);
+  }
+  const match = /^\/services\/([A-Za-z0-9-]{1,64})$/.exec(target.pathname);
+  if (target.origin !== new URL(base).origin || match === null || target.search !== '') {
+    throw new Error(`the endpoint of ${name} is on another host or path than this gateway's services. ${nothing}`);
+  }
+  const serviceId = match[1]!;
+  if (!/^\d+\.\d+\.\d+$/.test(payee)) throw new Error(`the payee of ${name} is not an account id. ${nothing}`);
+  if (run.payee !== undefined && payee !== run.payee) {
+    throw new Error(`the payee of ${name} is ${payee}, not the agreed ${run.payee}. ${nothing}`);
+  }
+  const service = await read(`/requests/${serviceId}`);
+  if (service.status !== 200 || service.body.state !== 'alive') {
+    throw new Error(`service ${serviceId} is not alive: ${described(service)}. ${nothing}`);
+  }
+  const price = typeof service.body.pricePerCall === 'string' && /^[1-9]\d{0,17}$/.test(service.body.pricePerCall)
+    ? BigInt(service.body.pricePerCall)
+    : undefined;
+  if (price === undefined || price > run.maxPricePerCall || price > MAX_TINYBARS_PER_PAYMENT) {
+    throw new Error(`the price per call of ${serviceId} is ${String(service.body.pricePerCall)}, above the limit of ${run.maxPricePerCall}. ${nothing}`);
+  }
+  log(`${name}: alive, covered until ${new Date(checked.cover.expiry * 1000).toISOString()}, ${price} tinybars per call to ${payee}`);
+
+  const query = new URLSearchParams(run.call).toString();
+  const check = `check ${hashscanAccount(payee)} before trying again`;
+  let res: Response;
+  try {
+    res = await payWith({ amount: price, payTo: payee })(`${base}/services/${serviceId}${query && `?${query}`}`, { method: 'GET', redirect: 'error' });
+  } catch (error) {
+    throw new Error(`call payment did not complete (${messageOf(error)}). If it was sent, ${check}.`, { cause: error });
+  }
+  const header = res.headers.get('PAYMENT-RESPONSE');
+  if (header === null) throw new Error(`call: HTTP ${res.status} without a settlement; ${check}`);
+  const { txId } = readReceipt(header);
+  log(`call paid: ${price} tinybars to ${payee}`);
+  log(`  ${hashscanTx(txId)}`);
+  if (!res.ok) throw new Error(`call: payment ${txId} was settled but the gateway answered HTTP ${res.status}`);
+  const data: unknown = await res.json().catch((cause: unknown) => {
+    throw new Error(`call: payment ${txId} was settled but the answer could not be read`, { cause });
+  });
+  log(`answer: ${JSON.stringify(data)}`);
+  return { serviceId, data, payment: { txId, amount: price } };
+}
+
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
-    options: { url: { type: 'string' }, payee: { type: 'string' } },
+    options: {
+      url: { type: 'string' }, payee: { type: 'string' }, name: { type: 'string' }, 'max-price': { type: 'string' },
+      call: { type: 'string' },
+    },
     allowPositionals: true,
   });
   const [file] = positionals;
-  const payee = values.payee ?? process.env.FOUNDRY_ID;
   const { BUYER_ID, BUYER_KEY } = process.env;
+  if (values.name !== undefined) {
+    if (!values.url || !values['max-price']) {
+      throw new Error('usage: cli.ts --name <name> --url <gateway> --max-price <tinybars> [--call <json params>] [--payee <account>]');
+    }
+    const max = Amount.parse(values['max-price']);
+    const call = Case.shape.params.parse(values.call === undefined ? {} : JSON.parse(values.call));
+    if (values.payee !== undefined && !/^\d+\.\d+\.\d+$/.test(values.payee)) throw new Error('--payee is not an account id of the form 0.0.1234');
+    if (!BUYER_ID || !BUYER_KEY) throw new Error('set BUYER_ID and BUYER_KEY in .env');
+    payingFetch(BUYER_ID, BUYER_KEY);
+    await buyByName({
+      url: values.url, name: values.name, maxPricePerCall: max, call,
+      ...(values.payee !== undefined && { payee: values.payee }),
+      payWith: (limit) => payingFetch(BUYER_ID, BUYER_KEY, limit),
+    });
+    return;
+  }
+  const payee = values.payee ?? process.env.FOUNDRY_ID;
   if (!file || !values.url || !payee) {
     throw new Error('usage: cli.ts <request.json> --url <gateway> --payee <account the gateway is paid at>');
   }
