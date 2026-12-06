@@ -17,3 +17,4 @@ node_modules
 .superpowers/
 .DS_Store
 data/
+docs/video/build/

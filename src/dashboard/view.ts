@@ -164,7 +164,7 @@ async function load() {
     ['Net Margin', fmt(b.netMargin), BigInt(b.netMargin) >= 0n ? 'ok' : 'bad'],
     ['Capital', fmt(b.capital), ''],
     ['Internal Costs', fmt(b.internalCosts), 'warn'],
-    ['Vault Deposited', fmt(b.deposited), ''],
+    ['Foundry deposits to vault (collateral comes from the Underwriter)', fmt(b.deposited), ''],
     ['Economy Mode', d.economy.mode.toUpperCase() + ' (' + (d.economy.marginBps / 100) + '%)', '']
   ];
   document.getElementById('books').innerHTML = cards.map(([k, v, cls]) =>
