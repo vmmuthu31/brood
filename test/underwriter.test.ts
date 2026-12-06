@@ -819,15 +819,16 @@ describe('refund of an abandoned cover', () => {
     expect(stateOf(id)).toBe('bonded');
   });
 
-  it('waits, counting nothing, while the Foundry cannot pay, then refunds under a new id', async () => {
+  it.each(['INSUFFICIENT_PAYER_BALANCE', 'INSUFFICIENT_ACCOUNT_BALANCE'])('waits, counting nothing, while the Foundry cannot pay (%s), then refunds under a new id', async (status) => {
     const c = fakeChain();
     const uw = makeUnderwriter(c, () => NOW, newTxId, { refundActivation: c.payPremium });
     const id = await abandoned(c, uw);
-    c.chain.transferStatus = 'INSUFFICIENT_PAYER_BALANCE';
+    c.chain.transferStatus = status;
     for (let n = 1; n <= MAX_FAILURES + 1; n++) {
       const error = await uw.refund!(id).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(RefusedForNow);
-      expect((error as RefusedForNow).status).toBe('INSUFFICIENT_PAYER_BALANCE');
+      expect((error as RefusedForNow).status).toBe(status);
+      expect((error as RefusedForNow).message).toContain(status);
     }
     c.chain.transferStatus = undefined;
     await uw.refund!(id);

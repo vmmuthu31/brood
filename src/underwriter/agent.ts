@@ -27,6 +27,8 @@ export const ISSUE_SETTLE_MS = 5 * 60_000;
 export const MAX_REASON_READS = 5;
 /** Refusals at precheck that time can cure: the id's validity passed, or the payer was short. */
 const WAIT_STATUSES = new Set(['TRANSACTION_EXPIRED', 'INSUFFICIENT_PAYER_BALANCE']);
+/** Refund refusals a top-up or time can cure: those above, or the Foundry holding less than the fee. */
+const REFUND_WAITS = new Set([...WAIT_STATUSES, 'INSUFFICIENT_ACCOUNT_BALANCE']);
 /** Vault reverts that time can cure: a stale or bad price, or not enough free collateral. */
 const WAIT_REVERTS = new Set(['StalePrice', 'BadPrice', 'Undercollateralized']);
 
@@ -575,7 +577,7 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
           break;
         }
         const why = outcome.status ?? 'failed';
-        if (WAIT_STATUSES.has(why)) {
+        if (REFUND_WAITS.has(why)) {
           note(serviceId, { refused: 'refund', txId, status: why }, noteId(serviceId, `refund-wait:${n}`));
           if (sent) throw new RefusedForNow(`the refund for ${serviceId} was refused for now (${why}); try again later`, why);
           continue;

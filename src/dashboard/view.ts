@@ -14,7 +14,8 @@ const decimals = <T extends object>(value: T) =>
 export interface DashboardSnapshot {
   generatedAt: string;
   foundryId: string;
-  coverageCapTinybars: string;
+  /** Only where covers are sold. */
+  coverageCapTinybars?: string;
   books: Record<string, string>;
   economy: { mode: string; marginBps: number; allowRepair: boolean; accept: boolean };
   services: Array<{
@@ -69,7 +70,7 @@ export async function buildDashboardSnapshot(opts: {
   return {
     generatedAt: new Date().toISOString(),
     foundryId: opts.foundryId,
-    coverageCapTinybars: MAX_COVER_TINYBARS.toString(),
+    ...(opts.underwriter !== undefined && { coverageCapTinybars: MAX_COVER_TINYBARS.toString() }),
     books: decimals(books) as Record<string, string>,
     economy: { mode: econ.mode, marginBps: econ.marginBps, allowRepair: econ.allowRepair, accept: econ.accept },
     services,
@@ -149,7 +150,7 @@ async function load() {
   const d = await res.json();
   document.getElementById('meta').textContent =
     'Foundry ' + d.foundryId + ' · Economy: ' + d.economy.mode.toUpperCase() +
-    ' · Warranty Cap: 1 HBAR (' + d.coverageCapTinybars + ' tinybars) · ' + d.generatedAt;
+    (d.coverageCapTinybars ? ' · Warranty Cap: 1 HBAR (' + d.coverageCapTinybars + ' tinybars)' : ' · No warranty sold') + ' · ' + d.generatedAt;
   const b = d.books;
   const cards = [
     ['External Revenue', fmt(b.externalRevenue), 'ok'],

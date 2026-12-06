@@ -119,7 +119,14 @@ function fakeChain(o: { balance?: bigint } = {}) {
     transfers: [] as { txId: string; to: string; amount: bigint }[],
     /** Every claimFor call, landed or not. */
     claims: [] as string[],
-    claimFault: undefined as undefined | 'throw-after',
+    claimFault: undefined as undefined | 'throw-after' | 'throw-before',
+    /** Claims refused at precheck with this status: the next claimPrechecks of them, or all while claimStatus is set. */
+    claimPrechecks: 0,
+    claimStatus: undefined as string | undefined,
+    /** Every payout is credited to owed while set. */
+    creditAll: false,
+    /** Transfers throw without landing while set: an outcome nobody can tell yet. */
+    transferAmbiguous: false,
   };
   const nowS = () => Math.floor(clock / 1000);
   // The feed is fresh unless it is stale: then reads revert, as the vault's do.
@@ -172,7 +179,7 @@ function fakeChain(o: { balance?: bigint } = {}) {
         c.status = 2;
       } else c.coverageUsdE8 -= consumed;
       state.balance -= amount;
-      const credit = chain.payoutFault === 'credit';
+      const credit = chain.payoutFault === 'credit' || chain.creditAll;
       if (credit) chain.owed += amount;
       else sent.push({ txId, to: c.beneficiary, amount });
       results.set(txId, { paid: amount, credited: credit ? amount : 0n });
@@ -240,6 +247,12 @@ function fakeChain(o: { balance?: bigint } = {}) {
     async claimFor(txId, beneficiary) {
       if (txs.has(txId)) throw new Error(`transaction id ${txId} sent twice`);
       chain.claims.push(txId);
+      if (chain.claimFault === 'throw-before') throw new Error('connection reset before sending');
+      if (chain.claimStatus !== undefined || chain.claimPrechecks > 0) {
+        if (chain.claimPrechecks > 0) chain.claimPrechecks--;
+        const status = chain.claimStatus ?? 'INSUFFICIENT_PAYER_BALANCE';
+        throw new SubmitError(`vault claimFor failed: ${status}`, true, status);
+      }
       if (chain.owed === 0n) return revert(txId, 'NothingOwed');
       sent.push({ txId, to: beneficiary, amount: chain.owed });
       chain.owed = 0n;
@@ -255,6 +268,7 @@ function fakeChain(o: { balance?: bigint } = {}) {
     },
   };
   const payPremium = async (txId: string, to: string, amount: bigint) => {
+    if (chain.transferAmbiguous) throw new Error('connection reset');
     if (chain.transferStatus !== undefined) {
       txs.set(txId, 'failed');
       throw new SubmitError(`transfer failed: ${chain.transferStatus}`, true, chain.transferStatus);
@@ -1069,7 +1083,88 @@ describe('waiting covers, refunds and claims', () => {
     for (let t = 1; t <= 3; t++) await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + t * RETEST_INTERVAL_MS);
     expect(w.chain.claims).toEqual([]);
     expect(payoutEntries()).toEqual([]);
-    expect(w.reports.filter((m) => m.includes(id))).toHaveLength(1);
+    const said = w.reports.filter((m) => m.includes(id));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/outside Brood/);
     expect(stateOf(id)).toBe('retired');
+  });
+
+  it('names the claim of another cover that took this credit too', async () => {
+    const w = world({ claims: true });
+    const a = await sold(w);
+    const b = await sold(w);
+    w.src.s.pinned['0.0.1001'] = 42;
+    await w.tick(T0 + 1000);
+    w.chain.creditAll = true;
+    w.chain.claimPrechecks = 1; // the first claim waits, so the second takes both credits
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS);
+    await w.tick(T0 + 2000 + CONFIRM_DELAY_MS);
+    expect(payoutEntries().map((e) => e.amount)).toEqual([2n * FULL]);
+    const [taker] = payoutEntries();
+    const other = taker!.serviceId === a ? b : a;
+    const said = w.reports.filter((m) => m.includes(`service ${other}`));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(taker!.txId);
+    expect(said[0]).not.toMatch(/beneficiary/);
+  });
+
+  it('keeps a service moving while its claim outcome is unknown, and reports the stuck claim after 5 tries', async () => {
+    const w = world({ claims: true });
+    const id = await sold(w);
+    w.src.s.pinned['0.0.1001'] = 42;
+    await w.tick(T0 + 1000);
+    w.chain.payoutFault = 'credit';
+    w.chain.claimFault = 'throw-before'; // never lands: txStatus stays unknown
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS);
+    expect(stateOf(id)).toBe('retired');
+    const stuck = () => w.reports.filter((m) => m.includes(`claim of ${id}`) && m.includes('waiting'));
+    for (let t = 1; t <= 4; t++) await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + t * 60_000);
+    expect(stuck()).toEqual([]);
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + 5 * 60_000);
+    expect(stuck()).toHaveLength(1);
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + 6 * 60_000);
+    expect(stuck()).toHaveLength(1);
+    expect(w.chain.claims).toHaveLength(1);
+  });
+
+  it('reports a claim that waits on an empty Underwriter wallet after 5 tries, naming the status', async () => {
+    const w = world({ claims: true });
+    const id = await sold(w);
+    w.src.s.pinned['0.0.1001'] = 42;
+    await w.tick(T0 + 1000);
+    w.chain.payoutFault = 'credit';
+    w.chain.claimStatus = 'INSUFFICIENT_PAYER_BALANCE';
+    const stuck = () => w.reports.filter((m) => m.includes(`claim of ${id}`) && m.includes('waiting'));
+    for (let t = 0; t < 4; t++) await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + t * 60_000);
+    expect(stateOf(id)).toBe('retired');
+    expect(stuck()).toEqual([]);
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + 4 * 60_000);
+    expect(stuck()).toHaveLength(1);
+    expect(stuck()[0]).toContain('INSUFFICIENT_PAYER_BALANCE');
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + 5 * 60_000);
+    expect(stuck()).toHaveLength(1);
+    expect(new Set(w.chain.claims).size).toBe(6);
+    // Topped up: the next attempt claims it.
+    w.chain.claimStatus = undefined;
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS + 6 * 60_000);
+    expect(payoutEntries().map((e) => e.amount)).toEqual([FULL]);
+  });
+
+  it('reports a refund whose outcome stays unknown after 5 tries, sending nothing more', async () => {
+    const w = world();
+    const id = await paidFor(w);
+    w.chain.transferStatus = 'INVALID_ACCOUNT_ID';
+    for (let n = 1; n <= 3; n++) await w.tick(T0 + n * 60_000);
+    expect(w.uw.status(id)).toBe('abandoned');
+    w.chain.transferStatus = undefined;
+    w.chain.transferAmbiguous = true;
+    await w.tick(T0 + 4 * 60_000); // sent, outcome unknown
+    const stuck = () => w.reports.filter((m) => m.includes(`refund of ${id}`) && m.includes('waiting'));
+    for (let t = 5; t <= 8; t++) await w.tick(T0 + t * 60_000);
+    expect(stuck()).toEqual([]);
+    await w.tick(T0 + 9 * 60_000);
+    expect(stuck()).toHaveLength(1);
+    expect(stuck()[0]).toContain('unknown');
+    expect(stateOf(id)).toBe('bonded');
   });
 });

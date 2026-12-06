@@ -42,8 +42,9 @@ describe('stage 6: dashboard and replay endpoints', () => {
 
       const dataRes = await fetch(`${url}/dashboard/data`);
       expect(dataRes.status).toBe(200);
-      const data = (await dataRes.json()) as { coverageCapTinybars: string; replay: { scenario: string } };
-      expect(data.coverageCapTinybars).toBe('100000000');
+      const data = (await dataRes.json()) as { coverageCapTinybars?: string; replay: { scenario: string } };
+      // No warranty is sold here, so no cover cap is shown.
+      expect(data.coverageCapTinybars).toBeUndefined();
       expect(data.replay.scenario).toContain('price shock');
 
       const replayRes = await fetch(`${url}/replay`);
