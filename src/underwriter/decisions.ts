@@ -1,8 +1,11 @@
 // Underwriter autonomous defense: evaluates vault solvency, computes legal candidate actions with
-// exact costs and resulting collateral ratios, asks the model to choose among them (with a deterministic
-// rule-based fallback), enforces guardrails, and executes top-ups or optional swaps.
+// exact costs and resulting collateral ratios, lets a model choose among them if one is given (with a
+// deterministic rule-based fallback), enforces guardrails, and executes top-ups (or a swap, if an adapter
+// is given: none is wired in the app). While it halts or the vault is below its target buffer, the
+// Underwriter takes no new cover (defense().refusal).
 import { randomUUID } from 'node:crypto';
 import { TransactionId } from '@hiero-ledger/sdk';
+import { depositedSince, depositToVault, finishDeposits } from '../app/vault.ts';
 import { type EventStore, hashOf } from '../kernel/events.ts';
 import type { Outbox } from '../kernel/outbox.ts';
 import { SubmitError } from '../ledger/hcs.ts';
@@ -15,12 +18,13 @@ const BPS = 10_000n;
 const DAY_MS = 86_400_000;
 const ceilDiv = (n: bigint, d: bigint): bigint => (n + d - 1n) / d;
 
-export type DefenseKind = 'hold' | 'reprice' | 'halt' | 'top_up' | 'swap' | 'request_human';
+/** No reprice: nothing would apply it to new covers, so it would change nothing. */
+export type DefenseKind = 'hold' | 'halt' | 'top_up' | 'swap' | 'request_human';
 
 export interface CandidateAction {
   id: string;
   kind: DefenseKind;
-  /** Tinybars added to the vault (0n for hold/reprice/halt/request_human). */
+  /** Tinybars added to the vault (0n for hold/halt/request_human). */
   depositTinybars: bigint;
   /** Resulting collateral ratio in bps after this action (relative to state.required). */
   resultingRatioBps: number;
@@ -57,8 +61,36 @@ export interface DefenseDecision {
   depositTinybars: bigint;
   resultingRatioBps: number;
   txId?: string;
+  /** halt or request_human: new cover is refused while this is the latest decision. */
   halted: boolean;
   needsHuman: boolean;
+  /** After this decision the vault is still below the target buffer: new cover is refused until it is not. */
+  belowTarget: boolean;
+}
+
+/** Tinybars of the Underwriter's account kept back for network fees: never spent on a top-up. */
+export const DEFENSE_FEE_BUFFER_TINYBARS = 100_000_000n;
+const MIRROR = 'https://testnet.mirrornode.hedera.com';
+const MIRROR_TIMEOUT_MS = 30_000;
+/** The store's service id for the defense's own notes. */
+export const DEFENSE_NOTES = 'underwriter:defense';
+
+/**
+ * The reserve a top-up may spend: the account's balance on the mirror node minus feeBuffer, never negative.
+ * Throws if the mirror node does not answer with a usable balance.
+ */
+export async function mirrorReserve(
+  accountId: string, mirrorFetch: typeof fetch, feeBuffer: bigint = DEFENSE_FEE_BUFFER_TINYBARS,
+): Promise<bigint> {
+  const url = `${MIRROR}/api/v1/accounts/${accountId}`;
+  const res = await mirrorFetch(url, { redirect: 'error', signal: AbortSignal.timeout(MIRROR_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`mirror node answered HTTP ${res.status} for ${url}`);
+  const balance = ((await res.json()) as { balance?: { balance?: unknown } } | null)?.balance?.balance;
+  if (typeof balance !== 'number' || !Number.isSafeInteger(balance) || balance < 0) {
+    throw new Error(`mirror node gave no usable balance for ${accountId}`);
+  }
+  const free = BigInt(balance) - feeBuffer;
+  return free > 0n ? free : 0n;
 }
 
 /** Collateral ratio in bps relative to `required` (10_000 = 100% of required). */
@@ -104,13 +136,6 @@ export async function computeCandidates(opts: {
   }
 
   const candidates: CandidateAction[] = [
-    {
-      id: 'reprice',
-      kind: 'reprice',
-      depositTinybars: 0n,
-      resultingRatioBps: currentRatio,
-      note: 'raise required ratio on new covers without adding collateral',
-    },
     {
       id: 'halt',
       kind: 'halt',
@@ -194,16 +219,19 @@ export function fallbackChoice(candidates: CandidateAction[], shortfall: bigint)
 }
 
 export interface DefenseDeps {
+  /** The Underwriter's store and ledger, and the vault's ledger: a top-up is booked in both, as vault:deposit books it. */
   store: EventStore;
   ledger: Ledger;
+  vaultLedger: Ledger;
   outbox: Outbox;
   vault: Vault;
   underwriterId: string;
-  /** Available liquid HBAR reserve held by the Underwriter outside the vault. */
+  /** Liquid HBAR the Underwriter may spend outside the vault (mirrorReserve in the app). Read only in a shortfall. */
   availableReserve: () => Promise<bigint> | bigint;
   guardrails?: Guardrails;
+  /** Not wired in the app: no real swap adapter exists. */
   swap?: SwapAdapter;
-  /** Optional model selector: returns JSON { "choice": "<candidate.id>", "reason": "..." }. */
+  /** Optional model selector: returns JSON { "choice": "<candidate.id>", "reason": "..." }. Not wired in the app. */
   askModel?: (prompt: string) => Promise<string>;
   now?: () => number;
   newTxId?: (accountId: string) => string;
@@ -225,20 +253,31 @@ function parseModelChoice(raw: string, candidates: CandidateAction[]): { id: str
   }
 }
 
+/** Whether a ratio in bps (relative to required) is below the target buffer. */
+const below = (ratioBps: number, state: VaultState, g: Guardrails): boolean => state.required > 0n && ratioBps < g.targetBufferBps;
+
 /**
- * Evaluates vault solvency and executes one defensive step if needed.
- * Stale-oracle block: refuses to move funds when the oracle price is missing, non-positive, or older than MAX_PRICE_AGE_S.
+ * Evaluates vault solvency and executes at most one defensive step.
+ *
+ * - A stale, missing or non-positive oracle price moves nothing and reads no reserve: halt.
+ * - A deposit an earlier pass left halfway is finished first (booked if it landed, never sent again), and is
+ *   then this pass's only step. While its outcome is unknown this throws NeedsReview and sends nothing.
+ * - A top-up goes through depositToVault, as `pnpm vault:deposit` sends and books it, tagged 'defense' so the
+ *   daily cap counts it.
+ * - When a top-up or swap is a candidate, the model may choose only among those.
+ * - A hold writes no note; every other decision writes one note in DEFENSE_NOTES.
  */
 export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
-  const { store, ledger, outbox, vault, underwriterId } = deps;
+  const { store, ledger, vaultLedger, outbox, vault, underwriterId } = deps;
   const guardrails = deps.guardrails ?? DEFAULT_GUARDRAILS;
   const now = deps.now ?? Date.now;
   const newTxId = deps.newTxId ?? ((id: string) => canonicalTxId(TransactionId.generate(id).toString()));
+  const depositDeps = { store, ledger, vaultLedger, outbox, vault, underwriterId, newTxId, now, log: () => {} };
 
   const state = await vault.state();
+  const currentRatio = collateralRatioBps(state.balance, state.required);
   const ageS = Math.floor(now() / 1000) - state.updatedAt;
   if (state.priceE8 <= 0n || ageS > MAX_PRICE_AGE_S) {
-    const currentRatio = collateralRatioBps(state.balance, state.required);
     return {
       kind: 'halt',
       reason: 'stale or invalid oracle price; autonomous fund movement blocked',
@@ -247,14 +286,67 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
       resultingRatioBps: currentRatio,
       halted: true,
       needsHuman: false,
+      belowTarget: below(currentRatio, state, guardrails),
+    };
+  }
+
+  const record = (decision: DefenseDecision, extra: Record<string, unknown> = {}): DefenseDecision => {
+    const data = {
+      ...(decision.depositTinybars > 0n && { underwriting: { action: decision.kind === 'swap' ? 'swap' : 'top_up', txId: decision.txId } }),
+      defense: { ...decision, depositTinybars: decision.depositTinybars.toString() },
+      deposited: decision.depositTinybars.toString(),
+      ...extra,
+      at: now(),
+    };
+    store.append({
+      id: randomUUID(),
+      serviceId: DEFENSE_NOTES,
+      type: 'note',
+      actor: underwriterId,
+      inputHash: hashOf({ balance: state.balance.toString(), required: state.required.toString() }),
+      outputHash: hashOf(data),
+      cost: 0n,
+      data,
+    });
+    return decision;
+  };
+
+  // Finished before anything new is decided: the state read above may not show it yet, so nothing new is sent.
+  const unfinished = await finishDeposits(depositDeps);
+  if (unfinished.resumed.length + unfinished.refused.length > 0) {
+    const deposited = unfinished.resumed.reduce((sum, d) => sum + d.amount, 0n);
+    const last = unfinished.resumed.at(-1) ?? unfinished.refused.at(-1)!;
+    // As read: the read may or may not show the finished deposit yet. The next pass reads it again.
+    const ratio = currentRatio;
+    return record({
+      kind: 'top_up',
+      reason: deposited > 0n
+        ? `finished a deposit of ${deposited} tinybars that an earlier pass left halfway`
+        : 'a deposit an earlier pass left halfway was refused; nothing moved',
+      chosenBy: 'fallback',
+      depositTinybars: deposited,
+      resultingRatioBps: ratio,
+      txId: last.txId,
+      halted: false,
+      needsHuman: false,
+      belowTarget: below(ratio, state, guardrails),
+    });
+  }
+
+  if (shortfallFor(state, guardrails.targetBufferBps) === 0n) {
+    return {
+      kind: 'hold', reason: 'vault is sufficiently collateralized', chosenBy: 'fallback', depositTinybars: 0n,
+      resultingRatioBps: currentRatio, halted: false, needsHuman: false, belowTarget: false,
     };
   }
 
   const since = now() - DAY_MS;
-  const dailySpentTinybars = store
-    .all('underwriter:defense')
-    .filter((e) => e.type === 'note' && (e.data as { at?: number })?.at !== undefined && (e.data as { at: number }).at >= since)
-    .reduce((sum, e) => sum + BigInt((e.data as { deposited?: string })?.deposited ?? '0'), 0n);
+  const swapped = store
+    .all(DEFENSE_NOTES)
+    .map((e) => e.data as { defense?: { kind?: string }; deposited?: string; at?: number })
+    .filter((d) => d.defense?.kind === 'swap' && (d.at ?? 0) >= since)
+    .reduce((sum, d) => sum + BigInt(d.deposited ?? '0'), 0n);
+  const dailySpentTinybars = depositedSince(store, vault.vaultId, 'defense', since) + swapped;
 
   const reserveTinybars = await deps.availableReserve();
   const { candidates, shortfall, skippedSwapReason } = await computeCandidates({
@@ -265,10 +357,13 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
     swap: deps.swap,
   });
 
+  // When funds can move, the model may only choose how: a shortfall must end in a top-up or swap.
+  const moving = candidates.filter((c) => c.kind === 'top_up' || c.kind === 'swap');
+  const allowed = moving.length > 0 ? moving : candidates;
   let picked: { id: string; reason: string } | undefined;
   let chosenBy: 'model' | 'fallback' = 'fallback';
-  if (deps.askModel !== undefined && shortfall > 0n) {
-    const summary = candidates.map((c) => ({
+  if (deps.askModel !== undefined) {
+    const summary = allowed.map((c) => ({
       id: c.id,
       kind: c.kind,
       depositTinybars: c.depositTinybars.toString(),
@@ -282,7 +377,7 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
       'Reply with JSON only: {"choice":"<id>","reason":"<short explanation>"}.',
     ].join('\n');
     const raw = await deps.askModel(prompt).catch(() => '');
-    const modelPick = parseModelChoice(raw, candidates);
+    const modelPick = parseModelChoice(raw, allowed);
     if (modelPick !== undefined) {
       picked = modelPick;
       chosenBy = 'model';
@@ -296,78 +391,86 @@ export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
   const action = candidates.find((c) => c.id === picked.id)!;
   let txId: string | undefined;
   let deposited = 0n;
+  let refused: string | undefined;
 
-  if ((action.kind === 'top_up' || action.kind === 'swap') && action.depositTinybars > 0n) {
-    const round = store.all('underwriter:defense').length + 1;
-    const key = `uw:defend:${round}`;
-    const mk = async () => ({ txId: newTxId(underwriterId) });
+  if (action.kind === 'top_up' && action.depositTinybars > 0n) {
+    try {
+      const done = await depositToVault({ ...depositDeps, amount: action.depositTinybars, purpose: 'defense' });
+      txId = done.deposited!.txId;
+      deposited = done.deposited!.amount;
+    } catch (error) {
+      // Refused by the network: nothing moved, and the intent is closed. Anything else (unknown outcome) is thrown.
+      if (!(error instanceof Error && /refused by the network/.test(error.message))) throw error;
+      refused = error.message;
+    }
+  } else if (action.kind === 'swap' && action.swapQuote !== undefined && deps.swap !== undefined) {
+    const swap = deps.swap;
+    const n = store.all(DEFENSE_NOTES).filter((e) => (e.data as { defense?: { kind?: string } }).defense?.kind === 'swap').length + 1;
+    const key = `uw:defend:swap:${n}`;
+    // The quote is saved with the id, so a recovery books what was planned, not a quote made later.
+    const mk = async () => ({ txId: newTxId(underwriterId), expected: action.swapQuote!.expectedOutTinybars.toString() });
     const plan = await outbox.run(`${key}:plan`, mk, mk);
     txId = plan.txId;
     const outcome = await outbox.run<{ ok: boolean; amount: string; status?: string }>(
       key,
       async () => {
         try {
-          if (action.kind === 'swap' && action.swapQuote !== undefined && deps.swap !== undefined) {
-            const out = await deps.swap.execute(plan.txId, action.swapQuote);
-            return { ok: true, amount: out.toString() };
-          }
-          await vault.deposit(plan.txId, action.depositTinybars);
-          return { ok: true, amount: action.depositTinybars.toString() };
+          return { ok: true, amount: (await swap.execute(plan.txId, action.swapQuote!)).toString() };
         } catch (error) {
-          if (error instanceof SubmitError && error.rejected) {
-            return { ok: false, amount: '0', status: error.status ?? 'rejected' };
-          }
+          if (error instanceof SubmitError && error.rejected) return { ok: false, amount: '0', status: error.status ?? 'rejected' };
           throw error;
         }
       },
       async () => {
         const s = await vault.txStatus(plan.txId);
-        return s === 'unknown' ? null : { ok: s === 'success', amount: action.depositTinybars.toString() };
+        return s === 'unknown' ? null : { ok: s === 'success', amount: s === 'success' ? plan.expected : '0' };
       },
     );
-    if (outcome.ok) {
-      deposited = BigInt(outcome.amount);
-      ledger.record({
-        txId: plan.txId,
-        serviceId: null,
-        direction: 'out',
-        kind: 'deposit',
-        counterparty: vault.vaultId,
-        amount: deposited,
-      });
-    }
+    if (outcome.ok) deposited = BigInt(outcome.amount);
+    else refused = outcome.status ?? 'failed';
   }
 
-  const decision: DefenseDecision = {
+  const resultingRatioBps = deposited > 0n ? collateralRatioBps(state.balance + deposited, state.required) : action.resultingRatioBps;
+  return record({
     kind: action.kind,
-    reason: picked.reason,
+    reason: refused === undefined ? picked.reason : `${picked.reason}; refused: ${refused}`,
     chosenBy,
     depositTinybars: deposited,
-    resultingRatioBps: deposited > 0n
-      ? collateralRatioBps(state.balance + deposited, state.required)
-      : action.resultingRatioBps,
+    resultingRatioBps,
     ...(txId !== undefined && { txId }),
     halted: action.kind === 'halt' || action.kind === 'request_human',
     needsHuman: action.kind === 'request_human',
-  };
+    belowTarget: below(deposited > 0n ? resultingRatioBps : currentRatio, state, guardrails),
+  }, skippedSwapReason !== undefined ? { skippedSwapReason } : {});
+}
 
-  const noteData = {
-    underwriting: { action: action.kind === 'swap' ? 'swap' : 'top_up', txId },
-    decision: { ...decision, depositTinybars: decision.depositTinybars.toString() },
-    deposited: deposited.toString(),
-    ...(skippedSwapReason !== undefined && { skippedSwapReason }),
-    at: now(),
-  };
-  store.append({
-    id: randomUUID(),
-    serviceId: 'underwriter:defense',
-    type: 'note',
-    actor: underwriterId,
-    inputHash: hashOf({ balance: state.balance.toString(), required: state.required.toString() }),
-    outputHash: hashOf(noteData),
-    cost: 0n,
-    data: noteData,
-  });
+/** What the Underwriter asks before taking new cover. */
+export interface DefenseGate {
+  /** Why new cover is refused now, given the vault's state, or undefined if it is not. */
+  refusal(state: VaultState): string | undefined;
+}
 
-  return decision;
+/**
+ * The defense as the app runs it: run() is one defendVault pass (the warranty worker calls it once per tick),
+ * and refusal() refuses new cover while the latest decision halts or asks for a human, or while the vault is
+ * below the target buffer. The latest decision is kept in memory: after a restart the buffer alone decides
+ * until the first pass, which runs at the start.
+ */
+export function defense(deps: DefenseDeps): DefenseGate & { run(): Promise<DefenseDecision>; latest(): DefenseDecision | undefined } {
+  const guardrails = deps.guardrails ?? DEFAULT_GUARDRAILS;
+  let latest: DefenseDecision | undefined;
+  return {
+    async run() {
+      latest = await defendVault({ ...deps, guardrails });
+      return latest;
+    },
+    latest: () => latest,
+    refusal(state) {
+      if (latest?.halted) return `the vault defense chose ${latest.kind} (${latest.reason}); no new cover until it is resolved`;
+      if (shortfallFor(state, guardrails.targetBufferBps) > 0n) {
+        return `the vault is below its target buffer of ${guardrails.targetBufferBps} bps of required collateral`;
+      }
+      return undefined;
+    },
+  };
 }

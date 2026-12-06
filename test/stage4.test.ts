@@ -245,6 +245,7 @@ describe('stage 4: underwriter decisions, optional swap, and replay', () => {
     const decision = await defendVault({
       store: s.uStore,
       ledger: s.uLedger,
+      vaultLedger: s.vLedger,
       outbox: s.outbox,
       vault,
       underwriterId: UNDERWRITER,
@@ -270,6 +271,7 @@ describe('stage 4: underwriter decisions, optional swap, and replay', () => {
     const blocked = await defendVault({
       store: s.uStore,
       ledger: s.uLedger,
+      vaultLedger: s.vLedger,
       outbox: s.outbox,
       vault,
       underwriterId: UNDERWRITER,

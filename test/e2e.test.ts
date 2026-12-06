@@ -16,6 +16,7 @@ import { AbiCoder } from 'ethers';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { breakable, type EndToEnd, runEndToEnd } from '../src/app/e2e.ts';
 import { configFrom, WARRANTY_ENV } from '../src/app/config.ts';
+import { DEFAULT_GUARDRAILS } from '../src/underwriter/decisions.ts';
 import { type PublishBooks, publishBooks } from '../src/app/publish.ts';
 import { bookCapitalFirst, METER_PRICE, METER_PRICE_STRONG, openWarrantyData, startStack } from '../src/app/stack.ts';
 import { depositToVault } from '../src/app/vault.ts';
@@ -109,7 +110,14 @@ function fakeChain(funding = 1_000_000_000) {
   let lag = 1; // the first history answer after a publication is stale
   let published = false;
   const mirrorFetch: typeof fetch = async (input) => {
-    const account = new URL(String(input)).searchParams.get('account.id')!;
+    const url = new URL(String(input));
+    // An account's balance: what its transfers add up to.
+    const balanceOf = /^\/api\/v1\/accounts\/([\d.]+)$/.exec(url.pathname)?.[1];
+    if (balanceOf !== undefined) {
+      const balance = history.flatMap((t) => t.transfers).filter((l) => l.account === balanceOf).reduce((sum, l) => sum + l.amount, 0);
+      return Response.json({ account: balanceOf, balance: { balance, timestamp: '1' } });
+    }
+    const account = url.searchParams.get('account.id')!;
     const behind = published && lag-- > 0;
     const known = behind ? history.slice(0, 1) : history;
     const transactions = known.filter((t) => t.transfers.some((line) => line.account === account));
@@ -965,6 +973,29 @@ describe('the warranty, end to end, offline', () => {
     expect(w.uwMessages.map((m) => JSON.parse(m)).filter((m) => m.type === 'retest').map((m) => m.outcome)).toEqual(['pass']);
   }, 60_000);
 
+  it('tops the vault up from the Underwriter when a sale leaves it below its buffer, and all three books reconcile', async () => {
+    const w = warrantySetup();
+    // Just enough for the one cover: once issued, the vault holds less than 120% of what it requires.
+    await w.deposit(1_550_000n);
+    const result = await runEndToEnd(w.options);
+    expect(result.problems).toEqual([]);
+    expect(result.state).toBe('alive');
+    const { underwriter, vault } = result.warranty!;
+    const deposits = underwriter.entries.filter((e) => e.kind === 'deposit');
+    expect(deposits.map((e) => e.amount)).toEqual([1_550_000n, 250_000n]);
+    expect(deposits.every((e) => e.direction === 'out' && e.internal)).toBe(true);
+    expect(vault.entries.filter((e) => e.kind === 'deposit').map((e) => e.txId)).toEqual(deposits.map((e) => e.txId));
+    expect(w.fake.v.deposits).toEqual(deposits.map((e) => e.txId));
+    expect(w.fake.v.balance * 10_000n).toBeGreaterThanOrEqual(w.fake.v.required * 12_000n);
+    expect(result.reconciliations).toEqual({
+      foundry: { missing: [], unmatched: [] },
+      underwriter: { missing: [], unmatched: [] },
+      vault: { missing: [], unmatched: [] },
+    });
+    const sent = w.uwMessages.map((m) => JSON.parse(m));
+    expect(sent.filter((m) => m.type === 'underwriting' && m.action === 'top_up')).toHaveLength(1);
+  }, 60_000);
+
   it('reports a run whose warranty did not end as expected', async () => {
     const w = warrantySetup();
     await w.deposit();
@@ -1168,7 +1199,7 @@ describe('configFrom with the warranty', () => {
 
   it('reads the Underwriter, the vault and its topic, and counts both as our own accounts', () => {
     const config = configFrom(env, [...WARRANTY_ENV]);
-    expect(config.warranty).toEqual({ underwriter: { id: UW, key: uwKey }, vaultId: VAULT, topicId: UW_TOPIC });
+    expect(config.warranty).toEqual({ underwriter: { id: UW, key: uwKey }, vaultId: VAULT, topicId: UW_TOPIC, guardrails: DEFAULT_GUARDRAILS });
     expect(config.ownAccounts).toEqual(expect.arrayContaining([UW, VAULT, BUYER]));
   });
 
@@ -1200,6 +1231,22 @@ describe('configFrom with the warranty', () => {
   it('refuses a vault that is one of our other accounts, and the Foundry topic as the Underwriter topic', () => {
     expect(() => configFrom({ ...env, VAULT_ID: UW }, [...WARRANTY_ENV])).toThrow(/VAULT_ID must differ/);
     expect(() => configFrom({ ...env, TOPIC_ID: UW_TOPIC }, [...WARRANTY_ENV])).toThrow(/UNDERWRITER_TOPIC_ID must differ from TOPIC_ID/);
+  });
+
+  it('reads the defense guardrails, each defaulting to DEFAULT_GUARDRAILS', () => {
+    const config = configFrom({ ...env, DEFENSE_TARGET_BUFFER_BPS: '13000', DEFENSE_DAILY_CAP_TINYBARS: '30000000' }, [...WARRANTY_ENV]);
+    expect(config.warranty!.guardrails).toEqual({ ...DEFAULT_GUARDRAILS, targetBufferBps: 13_000, dailyCapTinybars: 30_000_000n });
+  });
+
+  it.each([
+    ['DEFENSE_TARGET_BUFFER_BPS', '9999'],
+    ['DEFENSE_TARGET_BUFFER_BPS', '12000.5'],
+    ['DEFENSE_MAX_ACTION_TINYBARS', '0'],
+    ['DEFENSE_DAILY_CAP_TINYBARS', '-5'],
+    ['DEFENSE_MAX_SLIPPAGE_BPS', '10001'],
+    ['DEFENSE_MIN_POOL_DEPTH_TINYBARS', 'lots'],
+  ])('refuses %s=%s, naming the variable', (name, value) => {
+    expect(() => configFrom({ ...env, [name]: value }, [...WARRANTY_ENV])).toThrow(name);
   });
 
   it('refuses a private key in UNDERWRITER_ID or VAULT_ID, naming the variable only', () => {

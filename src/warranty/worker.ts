@@ -1,4 +1,5 @@
-// The warranty worker. Each tick it finishes covers still being issued, refunds covers given up, retests every warranted service,
+// The warranty worker. Each tick it first runs the Underwriter's vault defense (if wired), then finishes covers
+// still being issued, refunds covers given up, retests every warranted service,
 // quarantines one that fails, confirms the failure CONFIRM_DELAY_MS later on the same cases, and then signs
 // the breach and collects the payout from the vault; it expires covers after their grace and retires their
 // services.
@@ -19,6 +20,7 @@ import type { Fetcher } from '../sources/fetcher.ts';
 import {
   activationPaidOf, MAX_PRICE_AGE_S, NoRoom, PriceUnavailable, RefusedForNow, type Underwriter,
 } from '../underwriter/agent.ts';
+import type { DefenseDecision } from '../underwriter/decisions.ts';
 import { type BreachClaim, coverIdOf, HEDERA_TESTNET_CHAIN_ID, type Hex, type SignedBreach } from '../vault/breach.ts';
 import type { CoverState, Vault } from '../vault/client.ts';
 import {
@@ -64,6 +66,11 @@ export interface WarrantyDeps {
   now?: () => number;
   newTxId?: (accountId: string) => string;
   report?: (message: string) => void;
+  /**
+   * One pass of the vault defense (decisions.ts defense().run), run once per tick before pending covers. Its
+   * errors are reported and stop nothing.
+   */
+  defend?: () => Promise<DefenseDecision>;
 }
 
 const defaultTxId = (accountId: string): string => canonicalTxId(TransactionId.generate(accountId).toString());
@@ -90,6 +97,8 @@ interface Waits {
 const running = new WeakMap<WarrantyDeps, Promise<void>>();
 /** Waits in a row per cover or refund, and when each was last reported. In memory: a restart counts afresh. */
 const waits = new WeakMap<WarrantyDeps, Map<string, { count: number; reportedAt?: number }>>();
+/** The last warning of the vault defense and when it was given. In memory: a restart warns afresh. */
+const defenseWarned = new WeakMap<WarrantyDeps, { kind: string; at: number }>();
 
 /** One pass over every service. A call while a pass is running shares that pass. */
 export function warrantyTick(deps: WarrantyDeps): Promise<void> {
@@ -122,6 +131,7 @@ async function tick(deps: WarrantyDeps): Promise<void> {
     over: (label) => void waiting.delete(label),
   };
   const waited = (label: string, error: RefusedForNow) => tracker.waited(label, error.status, error.message);
+  if (deps.defend !== undefined) await defendOnce(deps, deps.defend, report, clock);
   for (const { serviceId, payment } of underwriter.pending()) {
     const label = `cover of ${serviceId}`;
     try {
@@ -159,6 +169,36 @@ async function tick(deps: WarrantyDeps): Promise<void> {
       report(`service ${id}: ${messageOf(error)}`);
     }
   }
+}
+
+/**
+ * One defense pass. A warning (an error, a halt, a request for a human, or a vault still below its buffer, each
+ * of which means new cover is refused) is reported at once, then at most once an hour while it stays of the same
+ * kind, and forgotten once a pass has none.
+ */
+async function defendOnce(
+  deps: WarrantyDeps, defend: () => Promise<DefenseDecision>, report: (m: string) => void, clock: () => number,
+): Promise<void> {
+  let warning: { kind: string; message: string } | undefined;
+  try {
+    const d = await defend();
+    if (d.halted) warning = { kind: `halt:${d.kind}`, message: `chose ${d.kind}: ${d.reason}; new cover is refused until it is resolved` };
+    else if (d.belowTarget) {
+      const moved = d.depositTinybars > 0n ? `topped up ${d.depositTinybars} tinybars, but ` : '';
+      warning = { kind: 'below', message: `${moved}the vault is still below its target buffer (${d.resultingRatioBps} bps of required); new cover is refused until it is restored` };
+    }
+  } catch (error) {
+    warning = { kind: `error:${messageOf(error)}`, message: `failed: ${messageOf(error)}` };
+  }
+  if (warning === undefined) {
+    defenseWarned.delete(deps);
+    return;
+  }
+  const last = defenseWarned.get(deps);
+  const now = clock();
+  if (last !== undefined && last.kind === warning.kind && now - last.at < WAIT_REPORT_EVERY_MS) return;
+  report(`vault defense ${warning.message}`);
+  defenseWarned.set(deps, { kind: warning.kind, at: now });
 }
 
 type Case = Pick<CaseResult, 'label' | 'params' | 'outcome' | 'pinned'>;

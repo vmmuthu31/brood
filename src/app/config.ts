@@ -1,5 +1,6 @@
 // What serve and the end-to-end run read from the environment. Values are never echoed.
 import { PrivateKey } from '@hiero-ledger/sdk';
+import { DEFAULT_GUARDRAILS, type Guardrails } from '../underwriter/decisions.ts';
 
 /** The Underwriter's account, the vault it operates and the Underwriter's own HCS topic. */
 export interface WarrantyConfig {
@@ -8,6 +9,8 @@ export interface WarrantyConfig {
   /** Set only if the vault's EVM address is not the long-zero form of its id (pnpm vault:deploy says which). */
   vaultEvmAddress?: `0x${string}`;
   topicId: string | undefined;
+  /** The vault defense's guardrails: DEFAULT_GUARDRAILS, each overridable by its DEFENSE_* variable. */
+  guardrails: Guardrails;
 }
 
 /** What serve and e2e need for the warranty. UNDERWRITER_TOPIC_ID is optional: a topic is created without it. */
@@ -117,5 +120,39 @@ function warrantyFrom(env: Env, others: Record<string, string>): WarrantyConfig 
     vaultId,
     ...(evm && { vaultEvmAddress: evm.toLowerCase() as `0x${string}` }),
     topicId,
+    guardrails: guardrailsFrom(env),
+  };
+}
+
+const MAX_TINYBARS = 2n ** 63n - 1n;
+
+/** The defense guardrails: each DEFENSE_* variable that is set replaces its DEFAULT_GUARDRAILS value. */
+function guardrailsFrom(env: Env): Guardrails {
+  const whole = (name: string): bigint | undefined => {
+    const raw = env[name];
+    if (!raw) return undefined;
+    if (!/^\d{1,19}$/.test(raw)) throw new Error(`${name} must be a whole number`);
+    return BigInt(raw);
+  };
+  const bps = (name: string, min: number, max: number, fallback: number): number => {
+    const v = whole(name);
+    if (v === undefined) return fallback;
+    if (v < BigInt(min) || v > BigInt(max)) throw new Error(`${name} must be between ${min} and ${max}`);
+    return Number(v);
+  };
+  const tinybars = (name: string, fallback: bigint): bigint => {
+    const v = whole(name);
+    if (v === undefined) return fallback;
+    if (v <= 0n || v > MAX_TINYBARS) throw new Error(`${name} must be a positive number of tinybars up to 2^63 - 1`);
+    return v;
+  };
+  const d = DEFAULT_GUARDRAILS;
+  return {
+    // Below 100% of required the vault itself refuses new covers: a buffer under it would mean nothing.
+    targetBufferBps: bps('DEFENSE_TARGET_BUFFER_BPS', 10_000, 100_000, d.targetBufferBps),
+    maxActionTinybars: tinybars('DEFENSE_MAX_ACTION_TINYBARS', d.maxActionTinybars),
+    dailyCapTinybars: tinybars('DEFENSE_DAILY_CAP_TINYBARS', d.dailyCapTinybars),
+    maxSlippageBps: bps('DEFENSE_MAX_SLIPPAGE_BPS', 0, 10_000, d.maxSlippageBps),
+    minPoolDepthTinybars: tinybars('DEFENSE_MIN_POOL_DEPTH_TINYBARS', d.minPoolDepthTinybars),
   };
 }

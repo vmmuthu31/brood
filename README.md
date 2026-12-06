@@ -10,11 +10,11 @@ Stage 2 changes how a service is built and judged: the model now writes a small 
 
 | | |
 |---|---|
-| Built | Request, quote, build, Red Team, repair, exam, activation, paid calls, ledger, network fee booking, HCS publication, reconciliation, buyer kit, sandboxed code specs, per-tier paid meter, economy policy (applied by `serve` and `e2e`), examiner v2 with signed verdicts, pre-registered benchmark; stage 3: WarrantyVault contract, Underwriter with rule-based pricing and capacity, cover at activation, retests, breach signing, payout, expiry, three ledgers (Foundry, Underwriter, vault); stage 4 groundwork: Underwriter decision engine with replayed baseline, ENS subname registry, live dashboard |
+| Built | Request, quote, build, Red Team, repair, exam, activation, paid calls, ledger, network fee booking, HCS publication, reconciliation, buyer kit, sandboxed code specs, per-tier paid meter, economy policy (applied by `serve` and `e2e`), examiner v2 with signed verdicts, pre-registered benchmark; stage 3: WarrantyVault contract, Underwriter with rule-based pricing and capacity, cover at activation, retests, breach signing, payout, expiry, three ledgers (Foundry, Underwriter, vault); stage 4 groundwork: Underwriter decision engine with replayed baseline, vault defense run by the warranty worker (rule-based fallback only, top-ups only), ENS subname registry, live dashboard |
 | Tested | Offline only, with a fake facilitator, mirror node, model, topic submission and vault (`pnpm test`); the contract on an in-process EVM; the offline benchmark (`pnpm benchmark:run`) |
 | Read-only against the live testnet | The mirror node and the price oracle (`docs/probe-results.md`); the example request's exam passed against the live mirror node with a hand-written service on 2026-12-03 |
 | Not yet run | Any payment or write on the live testnet (`pnpm probe`, `pnpm vault:probe`, `pnpm vault:deploy`, `pnpm vault:deposit`, `pnpm e2e`, `pnpm benchmark:register` with an HCS anchor), the live facilitator for settlement, a real model, the live benchmark, a purchase by an outside team |
-| Not built | On-chain scheduled expiry (HIP-1215); live price-shock top-ups and swaps against a second vault; buyer flow through an ENS name on testnet |
+| Not built | On-chain scheduled expiry (HIP-1215); a model choosing the vault defense (only the rule-based fallback is wired); a swap adapter; live price-shock top-ups and swaps against a second vault; buyer flow through an ENS name on testnet |
 
 State names come from the full design. `bonded` means only "passed the exam": the service posts no bond. Collateral exists from stage 3, but it is the Underwriter's, reserved when the activation is asked for and held in the vault once the cover is issued (see "The warranty"). `refunded` means "failed for good": no money moves, because nothing is paid before the exam.
 
@@ -29,9 +29,25 @@ The word is **warranty**: a promise backed by collateral we put up ourselves. It
 3. **Premium and cover.** Once the activation fee settles, the Foundry pays the premium to the Underwriter (an internal transfer, booked in both ledgers), and the Underwriter issues the cover on chain: the buyer's EVM address, a coverage in USD, an expiry one day out. The service goes `alive` only once the cover is on chain. If the premium or the cover is refused three times, the cover is given up and the warranty worker refunds the activation fee from the Foundry to the payer, once, under a saved transaction id (recovered after a crash, never sent twice), books it in the Foundry's ledger against revenue, and moves the service to `refunded`; a premium already paid for that cover stays with the Underwriter, an internal cost of the Foundry. A refund refused three times is reported and left to the operator. A refusal that time can cure (an empty wallet, an expired transaction id) is not a failure: the cover or refund waits, silently for four tries, then with an operator report naming the status, repeated at most once an hour. Coverage is the USD value of the activation fee when the cover is issued, capped at 1 HBAR, so a buyer cannot profit by arranging a breach; the gateway shows it only where covers are sold.
 4. **Retests.** The warranty worker runs once at the start of `serve` and then every minute. It retests each warranted service every 15 minutes.
 5. **Breach.** A failing retest moves the service to `quarantined` (no longer sold). One minute later the same cases are rerun. If they fail again, the Examiner key signs a breach (vault, cover, evidence hash, time) and the worker sends it to the vault, which checks the signature and pays the buyer the coverage in HBAR at the current price, at most what it holds. The service is then `settled` and `retired`. If the confirming retest passes, the service goes back to `alive`.
-6. **Expiry.** Calls are refused from the cover's expiry. A day after expiry anyone may call `expire` on the vault, which frees the collateral; the worker does it and retires the service. After 30 days the vault expires a cover even with a dead price feed.
+6. **Vault defense.** Each worker pass starts with the Underwriter's vault defense (see "Vault defense" below): if the vault holds less than its target buffer of 120 % of the collateral the vault contract requires, it tops the vault up from the Underwriter's account; while it cannot, new covers are refused and the operator is warned.
+7. **Expiry.** Calls are refused from the cover's expiry. A day after expiry anyone may call `expire` on the vault, which frees the collateral; the worker does it and retires the service. After 30 days the vault expires a cover even with a dead price feed.
 
 `GET /services/:id/warranty` (free) shows the cover id, beneficiary, coverage, expiry, the cover's status on chain, the last retest and the vault's balance, required collateral and price. `GET /books` returns the books of the Foundry, the Underwriter and the vault.
+
+### Vault defense
+
+What runs in `serve` and `e2e`, exactly:
+
+- **Once per worker pass, before pending covers are issued**, the Underwriter reads the vault's balance, required collateral and price. A price older than an hour, zero or negative moves nothing (decision `halt`).
+- If the vault holds at least its **target buffer** (120 % of required by default; the contract itself refuses new covers below 100 %), it does nothing and writes nothing (`hold`).
+- Otherwise it computes the candidates: a **top-up** of the shortfall, limited by the Underwriter's reserve (its account balance on the mirror node minus 1 HBAR kept for fees, never negative), 0.05 HBAR per action and 0.2 HBAR per rolling 24 hours of its own top-ups (deposits by hand do not count), plus `halt` and, when the top-up cannot cover the whole shortfall, `request_human`. There is no `reprice`: nothing would apply it to new covers.
+- **Only the deterministic rule-based fallback chooses.** No model is wired: the model hook exists in `defendVault` (and, when used, may choose only a top-up or swap whenever one is possible), but the app does not call a model for it, so it costs no inference. The fallback always tops up when a top-up is possible, so a shortfall ends in funds moving when the reserve and caps allow.
+- A top-up is sent and booked exactly as `pnpm vault:deposit` does it: the amount is written down before a transaction id is made, the id is saved before the send, it is booked out of the Underwriter's ledger and into the vault's, and a deposit left halfway by a crash is finished (booked if it landed, never sent again) before anything new is decided. While its outcome is unknown nothing more is sent.
+- **No swap runs.** There is no SaucerSwap adapter, so no swap is ever a candidate in the app.
+- While the latest decision is `halt` or `request_human`, or the vault is below its target buffer, **new covers are refused** (409 before payment, as for a full vault); covers already paid for are still issued. The operator gets a report at once and then at most once an hour while it lasts; a defense error is reported the same way and stops nothing else in the pass.
+- Each decision other than `hold` is a note in the Underwriter's store; a top-up's note is an `underwriting` message (`top_up`, with its transaction id) on the Underwriter's topic.
+- The guardrails can be changed with `DEFENSE_TARGET_BUFFER_BPS`, `DEFENSE_MAX_ACTION_TINYBARS`, `DEFENSE_DAILY_CAP_TINYBARS` (and `DEFENSE_MAX_SLIPPAGE_BPS`, `DEFENSE_MIN_POOL_DEPTH_TINYBARS`, which matter only to a swap, so not today).
+- Like the rest of the warranty, this has run **only offline**.
 
 ### What a retest checks, and what it does not
 
@@ -57,7 +73,7 @@ Everything else is **inconclusive** and never pays and never releases collateral
 
 ### Thresholds are guesses
 
-Retest every 15 minutes, confirm after one minute, a one-day cover, a one-day grace, at least 150 % collateral, a failure prior of 1 in 20, the premium formula, the 1 HBAR cap per cover, three failed attempts before a cover is given up, three refusals before a payout is given up: none of these is calibrated. They are first guesses for a testnet demo.
+Retest every 15 minutes, confirm after one minute, a one-day cover, a one-day grace, at least 150 % collateral, the 120 % defense buffer and its caps, a failure prior of 1 in 20, the premium formula, the 1 HBAR cap per cover, three failed attempts before a cover is given up, three refusals before a payout is given up: none of these is calibrated. They are first guesses for a testnet demo.
 
 ### Not yet run on testnet
 
@@ -192,7 +208,7 @@ pnpm benchmark:run --live              # also runs every request through the rea
 
 ## What stage 4 adds
 
-- **Underwriter decision engine** (`src/underwriter/decisions.ts`, `agent.ts`, `replay.ts`, `swap.ts`): the autonomous defense evaluates vault solvency, computes legal candidate actions with exact costs and resulting collateral ratios, asks the model to choose among them (with a deterministic rule-based fallback), enforces guardrails, and executes top-ups or optional swaps (SaucerSwap testnet router, with pool-depth and slippage limits).
+- **Underwriter decision engine** (`src/underwriter/decisions.ts`, `agent.ts`, `replay.ts`, `swap.ts`): the defense evaluates vault solvency, computes legal candidate actions with exact costs and resulting collateral ratios, can let a model choose among them, enforces guardrails, and executes top-ups. In the app only the rule-based fallback chooses and only top-ups run (see "Vault defense"); `swap.ts` holds the quote checks for a SaucerSwap swap (pool depth, slippage) but no adapter that could execute one.
 - **Proof of smartness replay** (`src/underwriter/replay.ts`): identical price and failure histories are replayed through the Underwriter agent and a fixed-rule baseline, reporting breaches, capital used, premiums earned, and the minimum collateral ratio; the comparison is published honestly even if the agent loses.
 - **ENS subname registry** (`src/registry/ens.ts`): one subname per service under a parent name, with role-restricted text records (endpoint, health, coverage, payee) and automatic revocation on retire; Hedera stays authoritative, ENS is a projection.
 - **Live dashboard** (`src/dashboard/view.ts`): `GET /dashboard`, `GET /dashboard/data` and `GET /replay` on the gateway.
@@ -230,6 +246,7 @@ Needs Node 26 or newer and pnpm 10.
 | `VAULT_ID` | serve, e2e, publish-books, vault:deposit | The vault contract, printed by `pnpm vault:deploy`. Counted as ours |
 | `VAULT_EVM_ADDRESS` | optional | Only if `vault:deploy` says the vault's address is not the long-zero form of its id |
 | `UNDERWRITER_TOPIC_ID` | serve, e2e, publish-books | The Underwriter's own HCS topic, for its ledger, the vault's ledger and its underwriting and retest notes. Leave empty the first time; must differ from `TOPIC_ID` |
+| `DEFENSE_TARGET_BUFFER_BPS`, `DEFENSE_MAX_ACTION_TINYBARS`, `DEFENSE_DAILY_CAP_TINYBARS`, `DEFENSE_MAX_SLIPPAGE_BPS`, `DEFENSE_MIN_POOL_DEPTH_TINYBARS` | optional | The vault defense's guardrails. Default `12000` (120 % of required), `5000000`, `20000000`, `200`, `500000000` |
 | `DATA_DIR`, `GATEWAY_HOST`, `GATEWAY_PORT`, `METER_PORT` | optional | Default `data`, `127.0.0.1`, `4020`, `4021` |
 
 ## Run

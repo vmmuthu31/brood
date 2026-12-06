@@ -23,6 +23,7 @@ import { meterApp } from '../meter/server.ts';
 import { resourceServer } from '../payments/x402-server.ts';
 import type { Fetcher } from '../sources/fetcher.ts';
 import { type Underwriter, underwriter } from '../underwriter/agent.ts';
+import { DEFAULT_GUARDRAILS, defense, type Guardrails, mirrorReserve } from '../underwriter/decisions.ts';
 import { breachSigner } from '../vault/breach.ts';
 import type { Vault } from '../vault/client.ts';
 import { warrantyTick, type WarrantyDeps } from '../warranty/worker.ts';
@@ -31,7 +32,7 @@ import { warrantyTick, type WarrantyDeps } from '../warranty/worker.ts';
 export const METER_PRICE = 100_000n;
 /** What it pays for one completion on the strong model. */
 export const METER_PRICE_STRONG = 2n * METER_PRICE;
-/** How often the warranty worker runs: it issues pending covers, retests, settles and expires. */
+/** How often the warranty worker runs: it defends the vault, issues pending covers, retests, settles and expires. */
 export const WARRANTY_TICK_MS = 60_000;
 
 /** The Underwriter and its vault, run beside the Foundry in the same process. */
@@ -46,8 +47,10 @@ export interface StackWarranty {
    * which is already a transfer from the Foundry under the Submit rules, so no second key or sender is wired.
    */
   refundActivation?: (txId: string, to: string, amount: bigint) => Promise<void>;
-  /** For the fresh accounts of retests. Default: fetch. */
+  /** For the fresh accounts of retests and the Underwriter's reserve. Default: fetch. */
   mirrorFetch?: typeof fetch;
+  /** The vault defense's guardrails (from the config). Default: DEFAULT_GUARDRAILS. */
+  guardrails?: Guardrails;
   /** The worker's period. 0: no timer, only the run at the start and explicit ticks. */
   tickMs?: number;
   report?: (message: string) => void;
@@ -205,15 +208,23 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
     const data = openWarrantyData(o.dataDir, [...own, w.underwriterId, w.vault.vaultId]);
     const report = w.report ?? ((m: string) => console.error(`warranty: ${m}`));
     const refundActivation = w.refundActivation ?? w.payPremium;
+    const mirrorFetch = w.mirrorFetch ?? fetch;
+    // The deterministic fallback chooses: no model and no swap adapter are wired (see the README).
+    const defended = defense({
+      store: data.store, ledger: data.ledger, vaultLedger: data.vaultLedger, outbox, vault: w.vault,
+      underwriterId: w.underwriterId, guardrails: w.guardrails ?? DEFAULT_GUARDRAILS, now,
+      availableReserve: () => mirrorReserve(w.underwriterId, mirrorFetch),
+    });
     const uw = underwriter({
       ...data, outbox, vault: w.vault, payPremium: w.payPremium, refundActivation,
       foundryStore: store, foundryLedger: ledger, foundryId: foundry.id, underwriterId: w.underwriterId, now, report,
+      defense: defended,
     });
     const deps: WarrantyDeps = {
       foundryStore: store, foundryId: foundry.id, store: data.store, underwriterId: w.underwriterId, underwriter: uw,
-      vault: w.vault, vaultLedger: data.vaultLedger, outbox, fetcher: o.fetcher, mirrorFetch: w.mirrorFetch ?? fetch,
+      vault: w.vault, vaultLedger: data.vaultLedger, outbox, fetcher: o.fetcher, mirrorFetch,
       // Built here from the examiner key; the worker only ever sees the signer.
-      breachSigner: breachSigner(o.examinerKey), now, report,
+      breachSigner: breachSigner(o.examinerKey), now, report, defend: () => defended.run(),
     };
     warranty = {
       ...data, underwriter: uw, deps,

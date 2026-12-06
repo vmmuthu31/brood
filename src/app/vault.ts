@@ -30,6 +30,13 @@ export interface DepositDeps {
   amount: bigint;
   /** Also make a new deposit after finishing one an earlier run left halfway. Default: only finish it. */
   alsoNew?: boolean;
+  /**
+   * Who asked for the deposit, written down with it: 'defense' for the Underwriter's own vault defense, whose
+   * daily cap counts only its own deposits (depositedSince). Absent for a deposit by hand.
+   */
+  purpose?: 'defense';
+  /** The clock in milliseconds, written down with a deposit that has a purpose. Default: Date.now. */
+  now?: () => number;
   newTxId?: (accountId: string) => string;
   log?: (line: string) => void;
 }
@@ -41,6 +48,91 @@ export interface Deposited {
 
 const defaultTxId = (accountId: string): string => canonicalTxId(TransactionId.generate(accountId).toString());
 
+// Per vault, so a deposit to one vault is never finished by sending it to another.
+const intentId = (vaultId: string, n: number) => `vault:${vaultId}:deposit:${n}`;
+const doneId = (vaultId: string, n: number) => `vault:${vaultId}:deposit:${n}:done`;
+
+type Intent = { amount: string; purpose?: string; at?: number };
+type Done = { deposit: { txId: string; amount: string; refused?: string } };
+
+/**
+ * Tinybars deposited to this vault for purpose whose intent was written down at or after since (milliseconds):
+ * those that landed and those whose outcome is not known yet. A refused one moved nothing and is not counted.
+ */
+export function depositedSince(store: EventStore, vaultId: string, purpose: 'defense', since: number): bigint {
+  const notes = new Map(store.all(VAULT_NOTES).map((e) => [e.id, e.data]));
+  let sum = 0n;
+  for (let n = 1; notes.has(intentId(vaultId, n)); n++) {
+    const intent = notes.get(intentId(vaultId, n)) as Intent;
+    if (intent.purpose !== purpose || intent.at === undefined || intent.at < since) continue;
+    const done = notes.get(doneId(vaultId, n)) as Done | undefined;
+    if (done?.deposit.refused === undefined) sum += BigInt(intent.amount);
+  }
+  return sum;
+}
+
+/** Sends deposit n at most once, recovers it by id, and books it in both ledgers if it landed. */
+async function settle(d: Omit<DepositDeps, 'amount'>, n: number, amount: bigint): Promise<Deposited & { ok: boolean }> {
+  const { store, outbox, vault, underwriterId } = d;
+  const newTxId = d.newTxId ?? defaultTxId;
+  const mk = async () => ({ txId: newTxId(underwriterId) });
+  const { txId } = await outbox.run(`${intentId(vault.vaultId, n)}:plan`, mk, mk);
+  const outcome = await outbox.run<{ ok: boolean; status?: string }>(
+    intentId(vault.vaultId, n),
+    async () => {
+      try {
+        await vault.deposit(txId, amount);
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof SubmitError && error.rejected) return { ok: false, status: error.status ?? 'rejected' };
+        throw error;
+      }
+    },
+    async () => {
+      const s = await vault.txStatus(txId);
+      return s === 'unknown' ? null : { ok: s === 'success' };
+    },
+  );
+  if (!outcome.ok) {
+    note(store, underwriterId, doneId(vault.vaultId, n), { deposit: { txId, amount: amount.toString(), refused: outcome.status ?? 'failed' } });
+    return { txId, amount, ok: false };
+  }
+  d.ledger.record({ txId, serviceId: null, direction: 'out', kind: 'deposit', counterparty: vault.vaultId, amount });
+  d.vaultLedger?.record({ txId, serviceId: null, direction: 'in', kind: 'deposit', counterparty: underwriterId, amount });
+  note(store, underwriterId, doneId(vault.vaultId, n), { deposit: { txId, amount: amount.toString() } });
+  return { txId, amount, ok: true };
+}
+
+function note(store: EventStore, underwriterId: string, id: string, data: Record<string, unknown>): boolean {
+  return store.append({
+    id, serviceId: VAULT_NOTES, type: 'note', actor: underwriterId,
+    inputHash: hashOf(data), outputHash: hashOf(data), cost: 0n, data,
+  });
+}
+
+/**
+ * Finishes every deposit to this vault an earlier run left halfway, booking each that landed, and sends nothing
+ * new. Throws NeedsReview while one may still land.
+ */
+export async function finishDeposits(
+  d: Omit<DepositDeps, 'amount' | 'alsoNew' | 'purpose'>,
+): Promise<{ resumed: Deposited[]; refused: Deposited[]; next: number }> {
+  const { store, vault, log = console.log } = d;
+  const ids = () => new Set(store.all(VAULT_NOTES).map((e) => e.id));
+  const resumed: Deposited[] = [];
+  const refused: Deposited[] = [];
+  let n = 1;
+  for (; ids().has(intentId(vault.vaultId, n)); n++) {
+    if (ids().has(doneId(vault.vaultId, n))) continue;
+    const intent = store.all(VAULT_NOTES).find((e) => e.id === intentId(vault.vaultId, n))!.data as Intent;
+    const amount = BigInt(intent.amount);
+    log(`finishing a deposit of ${amount} tinybars that an earlier run left halfway`);
+    const { ok, ...done } = await settle(d, n, amount);
+    (ok ? resumed : refused).push(done);
+  }
+  return { resumed, refused, next: n };
+}
+
 /**
  * Finishes any deposit to this vault an earlier run left halfway; if there was one, stops there unless alsoNew.
  * Otherwise deposits amount tinybars from the Underwriter into the vault. Each deposit that landed is booked out
@@ -50,67 +142,18 @@ const defaultTxId = (accountId: string): string => canonicalTxId(TransactionId.g
 export async function depositToVault(
   d: DepositDeps,
 ): Promise<{ resumed: Deposited[]; refused: Deposited[]; deposited?: Deposited }> {
-  const { store, outbox, vault, underwriterId, log = console.log } = d;
-  const newTxId = d.newTxId ?? defaultTxId;
+  const { store, vault, underwriterId } = d;
   // Checked before anything is written down: an intent that can never be sent would be retried for ever.
   if (typeof d.amount !== 'bigint' || d.amount <= 0n || d.amount > MAX_TINYBARS) {
     throw new RangeError('a deposit must be a positive number of tinybars no larger than 2^63 - 1');
   }
-  // Per vault, so a deposit to one vault is never finished by sending it to another.
-  const intentId = (n: number) => `vault:${vault.vaultId}:deposit:${n}`;
-  const doneId = (n: number) => `vault:${vault.vaultId}:deposit:${n}:done`;
-  const ids = () => new Set(store.all(VAULT_NOTES).map((e) => e.id));
-  const note = (id: string, data: Record<string, unknown>) =>
-    store.append({
-      id, serviceId: VAULT_NOTES, type: 'note', actor: underwriterId,
-      inputHash: hashOf(data), outputHash: hashOf(data), cost: 0n, data,
-    });
-
-  /** Sends deposit n at most once, recovers it by id, and books it if it landed. */
-  const settle = async (n: number, amount: bigint): Promise<Deposited & { ok: boolean }> => {
-    const mk = async () => ({ txId: newTxId(underwriterId) });
-    const { txId } = await outbox.run(`${intentId(n)}:plan`, mk, mk);
-    const outcome = await outbox.run<{ ok: boolean; status?: string }>(
-      intentId(n),
-      async () => {
-        try {
-          await vault.deposit(txId, amount);
-          return { ok: true };
-        } catch (error) {
-          if (error instanceof SubmitError && error.rejected) return { ok: false, status: error.status ?? 'rejected' };
-          throw error;
-        }
-      },
-      async () => {
-        const s = await vault.txStatus(txId);
-        return s === 'unknown' ? null : { ok: s === 'success' };
-      },
-    );
-    if (!outcome.ok) {
-      note(doneId(n), { deposit: { txId, amount: amount.toString(), refused: outcome.status ?? 'failed' } });
-      return { txId, amount, ok: false };
-    }
-    d.ledger.record({ txId, serviceId: null, direction: 'out', kind: 'deposit', counterparty: vault.vaultId, amount });
-    d.vaultLedger?.record({ txId, serviceId: null, direction: 'in', kind: 'deposit', counterparty: underwriterId, amount });
-    note(doneId(n), { deposit: { txId, amount: amount.toString() } });
-    return { txId, amount, ok: true };
-  };
-
-  const resumed: Deposited[] = [];
-  const refused: Deposited[] = [];
-  let n = 1;
-  for (; ids().has(intentId(n)); n++) {
-    if (ids().has(doneId(n))) continue;
-    const amount = BigInt((store.all(VAULT_NOTES).find((e) => e.id === intentId(n))!.data as { amount: string }).amount);
-    log(`finishing a deposit of ${amount} tinybars that an earlier run left halfway`);
-    const { ok, ...done } = await settle(n, amount);
-    (ok ? resumed : refused).push(done);
-  }
+  const { resumed, refused, next: n } = await finishDeposits(d);
   // Collateral asked for once is not sent twice by running the command again: a new deposit needs alsoNew.
   if (resumed.length + refused.length > 0 && !d.alsoNew) return { resumed, refused };
   // The amount is written down before an id is made, so a crash in between keeps the amount asked for.
-  note(intentId(n), { amount: d.amount.toString() });
-  const { ok, ...done } = await settle(n, d.amount);
+  const intent: Intent = { amount: d.amount.toString(), ...(d.purpose !== undefined && { purpose: d.purpose, at: (d.now ?? Date.now)() }) };
+  note(store, underwriterId, intentId(vault.vaultId, n), intent);
+  const { ok, ...done } = await settle(d, n, d.amount);
   if (!ok) throw new Error(`the deposit of ${d.amount} tinybars was refused by the network`);
   return { resumed, refused, deposited: done };
 }
@@ -125,5 +168,6 @@ export function testnetWarranty(foundry: { id: string; key: string }, w: Warrant
     }),
     // The premium leaves the Foundry's account, signed with the Foundry's key.
     payPremium: hederaTransfer(foundry.id, foundry.key),
+    guardrails: w.guardrails,
   };
 }

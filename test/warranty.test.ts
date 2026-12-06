@@ -29,6 +29,7 @@ import { type Payment, recordActivationPaid, underwriter, type Underwriter } fro
 import { COVER_TERM_S } from '../src/underwriter/policy.ts';
 import { breachSigner, coverIdOf, type Hex, type SignedBreach } from '../src/vault/breach.ts';
 import type { CoverState, PayoutResult, TxStatus, Vault, VaultState } from '../src/vault/client.ts';
+import type { DefenseDecision } from '../src/underwriter/decisions.ts';
 import { caseKey, freshParams, retest } from '../src/warranty/retest.ts';
 import {
   CONFIRM_DELAY_MS, DEAD_FEED_S, GRACE_S, RETEST_INTERVAL_MS, warrantyNoteId, warrantyTick, type WarrantyDeps,
@@ -1208,5 +1209,74 @@ describe('waiting covers, refunds and claims', () => {
     expect(stuck()).toHaveLength(1);
     expect(stuck()[0]).toContain('unknown');
     expect(stateOf(id)).toBe('bonded');
+  });
+});
+
+describe('vault defense in the warranty tick', () => {
+  const decision = (o: Partial<DefenseDecision> = {}): DefenseDecision => ({
+    kind: 'hold', reason: 'healthy', chosenBy: 'fallback', depositTinybars: 0n, resultingRatioBps: 20_000,
+    halted: false, needsHuman: false, belowTarget: false, ...o,
+  });
+  async function paidFor(w: ReturnType<typeof world>): Promise<string> {
+    const id = bonded();
+    expect(await w.uw.reserve(loadService(foundryStore, id)!)).toBe(true);
+    recordActivationPaid(foundryStore, FOUNDRY, id, payment());
+    return id;
+  }
+
+  it('runs the defense once per pass, before pending covers are issued', async () => {
+    const w = world();
+    const id = await paidFor(w);
+    const premiumsWhenDefended: number[] = [];
+    const defend = vi.fn(async () => {
+      premiumsWhenDefended.push(w.chain.transfers.length);
+      return decision();
+    });
+    await w.tick(T0 + 60_000, { ...w.d, defend });
+    expect(defend).toHaveBeenCalledTimes(1);
+    expect(premiumsWhenDefended).toEqual([0]);
+    expect(stateOf(id)).toBe('alive');
+    expect(w.reports).toEqual([]);
+  });
+
+  it('reports a defense error, carries on with the pass, and repeats the same error at most once an hour', async () => {
+    const w = world();
+    const id = await paidFor(w);
+    const defend = async (): Promise<DefenseDecision> => {
+      throw new Error('mirror node answered HTTP 503');
+    };
+    const d = { ...w.d, defend };
+    await w.tick(T0 + 60_000, d);
+    expect(stateOf(id)).toBe('alive');
+    const said = () => w.reports.filter((m) => m.includes('vault defense'));
+    expect(said()).toHaveLength(1);
+    expect(said()[0]).toContain('HTTP 503');
+    await w.tick(T0 + 120_000, d);
+    expect(said()).toHaveLength(1);
+    await w.tick(T0 + 60_000 + 3_600_000, d);
+    expect(said()).toHaveLength(2);
+  });
+
+  it('warns the operator when new cover is refused for a shortfall, once an hour, and again after it was over', async () => {
+    const w = world();
+    let next = decision({ kind: 'request_human', reason: 'shortfall exceeds the cap', halted: true, needsHuman: true, belowTarget: true });
+    const defend = async () => next;
+    const d = { ...w.d, defend };
+    const said = () => w.reports.filter((m) => m.includes('vault defense'));
+    await w.tick(T0, d);
+    expect(said()).toHaveLength(1);
+    expect(said()[0]).toContain('request_human');
+    expect(said()[0]).toContain('new cover is refused');
+    await w.tick(T0 + 60_000, d);
+    expect(said()).toHaveLength(1);
+    next = decision({ kind: 'top_up', depositTinybars: 5n, belowTarget: true });
+    await w.tick(T0 + 120_000, d);
+    expect(said()).toHaveLength(2);
+    expect(said()[1]).toContain('below its target buffer');
+    next = decision();
+    await w.tick(T0 + 180_000, d);
+    next = decision({ kind: 'top_up', depositTinybars: 5n, belowTarget: true });
+    await w.tick(T0 + 240_000, d);
+    expect(said()).toHaveLength(3);
   });
 });

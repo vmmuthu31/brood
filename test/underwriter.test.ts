@@ -702,6 +702,26 @@ describe('underwriter', () => {
     expect(c.chain.issueCalls).toHaveLength(2);
   });
 
+  it('reserves nothing while the vault defense refuses new cover, and says why', async () => {
+    const c = fakeChain();
+    let why: string | undefined = 'the vault is below its target buffer';
+    const seen: VaultState[] = [];
+    const uw = underwriter({
+      store: uwStore, ledger: uwLedger, vaultLedger, outbox, vault: c.vault, payPremium: c.payPremium,
+      foundryStore, foundryLedger, foundryId: FOUNDRY, underwriterId: UW, now: () => NOW, newTxId,
+      defense: { refusal: (state) => (seen.push(state), why) },
+    });
+    const id = bonded();
+    const service = loadService(foundryStore, id)!;
+    expect(await uw.canReserve(service)).toBe(false);
+    expect(await uw.reserve(service)).toBe(false);
+    expect(seen[0]).toMatchObject({ balance: 10n * E8, required: 0n });
+    expect(uwStore.all(id).map((e) => (e.data as { reason?: string }).reason)).toEqual(['the vault is below its target buffer']);
+    why = undefined;
+    expect(await uw.canReserve(service)).toBe(true);
+    expect(await uw.reserve(service)).toBe(true);
+  });
+
   it('runs one issue at a time for a service', async () => {
     const c = fakeChain();
     const uw = makeUnderwriter(c);

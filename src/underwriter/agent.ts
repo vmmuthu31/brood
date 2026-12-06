@@ -13,6 +13,7 @@ import { SubmitError, type UnderwritingAction } from '../ledger/hcs.ts';
 import { canonicalTxId, type Ledger } from '../ledger/ledger.ts';
 import { coverIdOf, type Hex } from '../vault/breach.ts';
 import type { Vault, VaultState } from '../vault/client.ts';
+import type { DefenseGate } from './decisions.ts';
 import {
   canCover, COVER_TERM_S, coverageOf, failureBps, MAX_COVER_TINYBARS, premiumOf, ratioBps, type RetestRecord,
 } from './policy.ts';
@@ -154,6 +155,11 @@ export interface UnderwriterDeps {
   now?: () => number;
   newTxId?: (accountId: string) => string;
   report?: (message: string) => void;
+  /**
+   * The vault defense (decisions.ts defense()): while it refuses, reserve and canReserve refuse new cover. Covers
+   * already paid for are still issued.
+   */
+  defense?: DefenseGate;
 }
 
 const BPS = 10_000n;
@@ -643,6 +649,11 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
         return false;
       }
       const { terms, state } = assessed;
+      const gated = o.defense?.refusal(state);
+      if (gated !== undefined) {
+        note(id, { underwriting: underwriting('refuse', terms), reason: gated });
+        return false;
+      }
       // Checked and held with no await between, so two reservations cannot both take the last room.
       if (terms.premium > service.activationFee) {
         note(id, { underwriting: underwriting('refuse', terms), reason: 'the premium would exceed the activation fee' });
@@ -664,6 +675,7 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
     async canReserve(service) {
       try {
         const { terms, state } = await assess(service);
+        if (o.defense?.refusal(state) !== undefined) return false;
         return terms.premium <= service.activationFee && terms.coverageUsdE8 > 0n && fits(state, terms, reservedExcept(service.id, true));
       } catch {
         return false;
