@@ -66,7 +66,10 @@ export interface GatewayDeps extends Omit<PipelineDeps, 'askLimit'> {
   ens?: { source: string; backend: () => EnsBackend | undefined };
 }
 
-/** An ENS name as the registry writes them: lower-case labels of letters, digits and hyphens. */
+/**
+ * An ENS name as the registry writes them: two to five lower-case labels of letters, digits and hyphens (a
+ * service label under a parent of at most four, the most ENS_PARENT allows).
+ */
 const ENS_NAME = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,4}$/;
 
 /**

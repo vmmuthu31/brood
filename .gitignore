@@ -13,6 +13,7 @@ target/
 dist/
 build/
 node_modules/
+node_modules
 .superpowers/
 .DS_Store
 data/

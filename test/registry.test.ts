@@ -363,3 +363,30 @@ describe('an ENS sync that fails', () => {
     expect(reports).toHaveLength(1);
   });
 });
+
+describe('ENS names: the parent and the gateway agree', () => {
+  it('a subname of the longest parent the config allows is served, not refused', async () => {
+    const { ensFrom } = await import('../src/app/config.ts');
+    const parent = ensFrom({ ENS_PARENT: 'a.b.brood.eth' });
+    expect(() => ensFrom({ ENS_PARENT: 'a.b.c.brood.eth' })).toThrow(/ENS_PARENT/);
+    const store = new EventStore(join(dir, 'events.db'));
+    const ledger = new Ledger(join(dir, 'ledger.db'), [FOUNDRY]);
+    const backend = localEnsBackend(parent);
+    const app = gatewayApp({
+      store, ledger, fetcher: async () => ({}), ask: async () => '', paywall: () => (_q, _s, next) => next(),
+      foundryId: FOUNDRY, meterPrice: 100_000n, signer: signerFor(PrivateKey.generateECDSA()),
+      ens: { source: 'local projection, not on-chain', backend: () => backend },
+    });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const id = makeService(store, 'alive');
+      await syncRegistry({ backend, store, gatewayUrl: url, payee: FOUNDRY, parentName: parent, coverOf: () => COVER });
+      const res = await fetch(`${url}/ens/${serviceSubname(id, parent)}`);
+      expect(res.status).toBe(200);
+    } finally {
+      server.close();
+    }
+  });
+});

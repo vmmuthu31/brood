@@ -275,7 +275,13 @@ const below = (ratioBps: number, state: VaultState, g: Guardrails): boolean => s
  * - When a top-up or swap is a candidate, the model may choose only among those.
  * - A hold writes no note; every other decision writes one note in DEFENSE_NOTES.
  */
+/** The swap path is not safe to run (see the note at its execution below): refused before anything is read or moved. */
+function refuseSwap(deps: DefenseDeps): void {
+  if (deps.swap !== undefined) throw new Error('defendVault: a swap adapter is set, but the swap path is not safe to run; no swap is wired');
+}
+
 export async function defendVault(deps: DefenseDeps): Promise<DefenseDecision> {
+  refuseSwap(deps);
   const { store, ledger, vaultLedger, outbox, vault, underwriterId } = deps;
   const guardrails = deps.guardrails ?? DEFAULT_GUARDRAILS;
   const now = deps.now ?? Date.now;

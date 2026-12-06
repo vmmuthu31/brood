@@ -150,6 +150,8 @@ export function renderDashboardHtml(): string {
 </div>
 <script>
 const fmt = (n) => Number(n).toLocaleString() + ' tℏ';
+// Service fields come from buyers (need) or the store: every one is escaped before it goes into innerHTML.
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 async function load() {
   const res = await fetch('/dashboard/data');
   const d = await res.json();
@@ -178,10 +180,10 @@ async function load() {
   document.getElementById('services').innerHTML = d.services.length === 0
     ? '<tr><td colspan="7" class="sub">No services requested yet.</td></tr>'
     : d.services.map(s =>
-      '<tr><td><code>' + s.id.slice(0, 8) + '…</code></td><td><code>' + s.ensName + '</code>' + (s.state === 'retired' || s.state === 'refunded' ? ' (revoked)' : '') + '</td>' +
-      '<td><span class="pill">' + s.state + '</span></td><td>' + (s.verdict || '—') + '</td>' +
-      '<td>' + (s.coverStatus ? s.coverStatus + ' (USD value of ' + fmt(s.coverTinybars) + ' at issue)' : '—') + '</td>' +
-      '<td>' + fmt(s.pricePerCall) + '</td><td>' + s.need.slice(0, 60) + '</td></tr>'
+      '<tr><td><code>' + esc(String(s.id).slice(0, 8)) + '…</code></td><td><code>' + esc(s.ensName) + '</code>' + (s.state === 'retired' || s.state === 'refunded' ? ' (revoked)' : '') + '</td>' +
+      '<td><span class="pill">' + esc(s.state) + '</span></td><td>' + esc(s.verdict || '—') + '</td>' +
+      '<td>' + (s.coverStatus ? esc(s.coverStatus) + ' (USD value of ' + esc(fmt(s.coverTinybars)) + ' at issue)' : '—') + '</td>' +
+      '<td>' + esc(fmt(s.pricePerCall)) + '</td><td>' + esc(String(s.need).slice(0, 60)) + '</td></tr>'
     ).join('');
 }
 load();

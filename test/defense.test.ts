@@ -110,6 +110,13 @@ function deps(vault: Vault, extra: Partial<DefenseDeps> = {}): DefenseDeps {
 const defenseNotes = () => store.all('underwriter:defense');
 
 describe('vault defense', () => {
+  it('refuses to run with a swap adapter, whose path is not safe to run, moving nothing', async () => {
+    const { chain, vault } = fakeVault(fresh(8_000_000n, 10_000_000n));
+    const swap = { quote: async () => null, execute: async () => 0n } as unknown as NonNullable<DefenseDeps['swap']>;
+    await expect(defendVault(deps(vault, { swap }))).rejects.toThrow(/swap/);
+    expect(chain.deposits).toEqual([]);
+  });
+
   it('offers no reprice: only actions that change something', async () => {
     const { candidates } = await computeCandidates({
       state: fresh(8_000_000n, 10_000_000n), reserveTinybars: 0n, dailySpentTinybars: 0n, guardrails: DEFAULT_GUARDRAILS,

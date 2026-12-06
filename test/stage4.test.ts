@@ -251,7 +251,6 @@ describe('stage 4: underwriter decisions, optional swap, and replay', () => {
       vault,
       underwriterId: UNDERWRITER,
       availableReserve: () => 10_000_000n,
-      swap: thinSwap,
       askModel: async () => '{"choice":"top_up","reason":"direct top-up restores 120% buffer"}',
       newTxId: (acc) => `${acc}@1700000000.000000001`,
     });

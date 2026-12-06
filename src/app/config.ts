@@ -29,8 +29,11 @@ export interface Config {
   ensParent: string;
 }
 
-/** A parent name the projection can put subnames under: two to five lower-case labels. */
-const ENS_PARENT = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,4}$/;
+/**
+ * A parent name the projection can put subnames under: two to four lower-case labels, so that a service's
+ * subname (one label more) is at most the five labels GET /ens/:name accepts.
+ */
+const ENS_PARENT = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,3}$/;
 
 /**
  * ENS_PARENT, checked, and ENS_BACKEND, which may only be local: the Sepolia backend is unverified and not wired.

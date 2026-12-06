@@ -16,7 +16,7 @@ Stage 2 changes how a service is built and judged: the model now writes a small 
 | Not yet run | Any payment or write on the live testnet (`pnpm probe`, `pnpm vault:probe`, `pnpm vault:deploy`, `pnpm vault:deposit`, `pnpm e2e`, `pnpm benchmark:register` with an HCS anchor), the live facilitator for settlement, a real model, the live benchmark, a purchase by an outside team |
 | Not built | On-chain scheduled expiry (HIP-1215); a model choosing the vault defense (only the rule-based fallback is wired); a swap adapter; live price-shock top-ups and swaps against a second vault; any on-chain ENS: the Sepolia backend in `src/registry/ens.ts` is unverified and not wired (see "ENS registry") |
 
-State names come from the full design. `bonded` means only "passed the exam": the service posts no bond. Collateral exists from stage 3, but it is the Underwriter's, reserved when the activation is asked for and held in the vault once the cover is issued (see "The warranty"). `refunded` means "failed for good": no money moves, because nothing is paid before the exam.
+State names come from the full design. `bonded` means only "passed the exam": the service posts no bond. Collateral exists from stage 3, but it is the Underwriter's, reserved when the activation is asked for and held in the vault once the cover is issued (see "The warranty"). `refunded` means "failed for good". Before activation nothing has been paid, so nothing moves; a service that passed its exam and was paid for, but whose cover was given up while it was still `bonded`, has its activation fee sent back to the buyer by the Foundry, once, and then moves to `refunded`.
 
 ## The warranty
 
@@ -380,6 +380,7 @@ Amounts are in tinybars (100,000,000 = 1 HBAR).
 - **Single process only.** Per-service locks and the exam cap live in memory; a lock on the data directory keeps a second process out.
 - Reconciliation compares transaction ids only, not amounts or directions, for the Foundry, the Underwriter and the vault. If the mirror node lists a payout's transfer as a child transaction of the payout call, the vault's reconciliation will show it as missing and unmatched; this is unverified until `pnpm vault:probe` runs.
 - The vault's ledger and the Underwriter's are published to the same topic (the Underwriter's). An entry says its direction and counterparty, which tells the two apart.
+- A `claimFor` moves everything the vault owes the beneficiary at the moment it runs, but the worker books the amount it read just before sending: if another cover of the same beneficiary is credited between that read and the send, the claim moves that credit too and the vault's ledger is under by it.
 - A payout credited in the vault (the push to the buyer failed) gets a note, not a ledger entry, until the worker's `claimFor` moves it. A `claimFor` refused for good is reported once and not sent again; a credit the buyer collected with `claim` is not in the vault's ledger.
 - **The benchmark has blind spots** (3 of 61 mutants pass, listed above) and measures the examiner offline, not a model.
 - **The sandbox is not independently audited.**
