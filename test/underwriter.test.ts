@@ -713,17 +713,17 @@ describe('underwriter', () => {
     expect(c.chain.issues).toHaveLength(1);
   });
 
-  it('waits on an empty wallet for as long as it lasts, never counting it as a failure', async () => {
+  it.each(['INSUFFICIENT_PAYER_BALANCE', 'INSUFFICIENT_ACCOUNT_BALANCE'])('waits on an empty wallet (%s) for as long as it lasts, never counting it as a failure', async (status) => {
     const c = fakeChain();
     const reports: string[] = [];
     const uw = makeUnderwriter(c, () => NOW, newTxId, { report: (m) => reports.push(m) });
     const id = bonded();
     await paid(uw, id);
-    c.chain.transferStatus = 'INSUFFICIENT_PAYER_BALANCE';
+    c.chain.transferStatus = status;
     for (let n = 1; n <= 3 * MAX_FAILURES; n++) {
       const error = await uw.issue(id, payment()).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(RefusedForNow);
-      expect((error as RefusedForNow).status).toBe('INSUFFICIENT_PAYER_BALANCE');
+      expect((error as RefusedForNow).status).toBe(status);
     }
     expect(failures(id)).toEqual([]);
     expect(uw.status(id)).toBe('pending');

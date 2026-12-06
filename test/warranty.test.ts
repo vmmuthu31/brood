@@ -1150,6 +1150,48 @@ describe('waiting covers, refunds and claims', () => {
     expect(payoutEntries().map((e) => e.amount)).toEqual([FULL]);
   });
 
+  it('reports a cover whose premium outcome stays unknown after 5 tries, not every tick', async () => {
+    const w = world();
+    const id = await paidFor(w);
+    w.chain.transferAmbiguous = true;
+    await w.tick(T0 + 60_000); // sent, outcome unknown
+    const stuck = () => w.reports.filter((m) => m.includes(`cover of ${id}`) && m.includes('waiting'));
+    const others = () => w.reports.filter((m) => m.includes(`cover of ${id}`) && !m.includes('waiting'));
+    for (let t = 2; t <= 5; t++) await w.tick(T0 + t * 60_000);
+    expect(stuck()).toEqual([]);
+    await w.tick(T0 + 6 * 60_000);
+    expect(stuck()).toHaveLength(1);
+    expect(stuck()[0]).toContain('outcome unknown');
+    await w.tick(T0 + 7 * 60_000);
+    expect(stuck()).toHaveLength(1);
+    // Only the first send's own error is reported as such, once.
+    expect(others()).toHaveLength(1);
+    expect(w.chain.transfers).toEqual([]);
+  });
+
+  it('names a retried claim of the same service that took a later credit too, not an outside claim', async () => {
+    const w = world({ claims: true });
+    const id = await sold(w);
+    w.chain.state.balance = 400_000n; // the first payout is partial
+    w.chain.creditAll = true;
+    w.chain.claimStatus = 'INSUFFICIENT_PAYER_BALANCE'; // claims wait while both credits come in
+    w.src.s.pinned['0.0.1001'] = 42;
+    await w.tick(T0 + 1000);
+    await w.tick(T0 + 1000 + CONFIRM_DELAY_MS);
+    w.chain.state.balance = 5n * E8;
+    await w.tick(T0 + 2000 + CONFIRM_DELAY_MS);
+    expect(w.chain.owed).toBe(FULL);
+    w.chain.claimStatus = undefined;
+    await w.tick(T0 + 3000 + CONFIRM_DELAY_MS);
+    await w.tick(T0 + 4000 + CONFIRM_DELAY_MS);
+    expect(payoutEntries().map((e) => e.amount)).toEqual([FULL]);
+    const [taker] = payoutEntries();
+    const said = w.reports.filter((m) => m.includes(`service ${id}`) && !m.includes('waiting'));
+    expect(said).toHaveLength(1);
+    expect(said[0]).not.toMatch(/outside Brood/);
+    expect(said[0]).toContain(taker!.txId);
+  });
+
   it('reports a refund whose outcome stays unknown after 5 tries, sending nothing more', async () => {
     const w = world();
     const id = await paidFor(w);

@@ -27,8 +27,11 @@ export const ISSUE_SETTLE_MS = 5 * 60_000;
 export const MAX_REASON_READS = 5;
 /** Refusals at precheck that time can cure: the id's validity passed, or the payer was short. */
 const WAIT_STATUSES = new Set(['TRANSACTION_EXPIRED', 'INSUFFICIENT_PAYER_BALANCE']);
-/** Refund refusals a top-up or time can cure: those above, or the Foundry holding less than the fee. */
-const REFUND_WAITS = new Set([...WAIT_STATUSES, 'INSUFFICIENT_ACCOUNT_BALANCE']);
+/**
+ * Refusals of a transfer from the Foundry (premium or refund) that a top-up or time can cure: those above, or
+ * the Foundry holding less than the amount.
+ */
+const TRANSFER_WAITS = new Set([...WAIT_STATUSES, 'INSUFFICIENT_ACCOUNT_BALANCE']);
 /** Vault reverts that time can cure: a stale or bad price, or not enough free collateral. */
 const WAIT_REVERTS = new Set(['StalePrice', 'BadPrice', 'Undercollateralized']);
 
@@ -365,8 +368,9 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
   const refusal = async (serviceId: string, what: 'premium' | 'issue', n: number, txId: string, status: string): Promise<'wait' | 'fail'> => {
     if (find(serviceId, `wait:${what}:${n}`) !== undefined) return 'wait';
     if (find(serviceId, `fail:${what}:${n}`) !== undefined) return 'fail';
-    // An empty wallet is waited out however long it lasts; the warranty worker reports a long wait.
-    if (WAIT_STATUSES.has(status)) return 'wait';
+    // An empty wallet is waited out however long it lasts; the warranty worker reports a long wait. A premium
+    // is a transfer from the Foundry: the Foundry holding less than it is a wait too, as for a refund.
+    if ((what === 'premium' ? TRANSFER_WAITS : WAIT_STATUSES).has(status)) return 'wait';
     // A premium is a plain transfer: it has no revert to read.
     if (what !== 'issue' || (status !== 'CONTRACT_REVERT_EXECUTED' && status !== 'failed')) return 'fail';
     const known = find(serviceId, `reason:${what}:${n}`);
@@ -577,7 +581,7 @@ export function underwriter(o: UnderwriterDeps): Underwriter {
           break;
         }
         const why = outcome.status ?? 'failed';
-        if (REFUND_WAITS.has(why)) {
+        if (TRANSFER_WAITS.has(why)) {
           note(serviceId, { refused: 'refund', txId, status: why }, noteId(serviceId, `refund-wait:${n}`));
           if (sent) throw new RefusedForNow(`the refund for ${serviceId} was refused for now (${why}); try again later`, why);
           continue;

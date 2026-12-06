@@ -129,6 +129,8 @@ async function tick(deps: WarrantyDeps): Promise<void> {
       waiting.delete(label);
     } catch (error) {
       if (error instanceof RefusedForNow) waited(label, error);
+      // Sent, and nobody can tell yet whether it landed: nothing more is sent until it is known.
+      else if (error instanceof NeedsReview) tracker.waited(label, 'outcome unknown', messageOf(error));
       else if (!(error instanceof NoRoom || error instanceof PriceUnavailable)) report(`${label}: ${messageOf(error)}`);
     }
   }
@@ -417,18 +419,22 @@ async function serviceTick(deps: WarrantyDeps, id: string, report: (m: string) =
       // Unreadable: nothing is sent this tick.
       if (owedNow === undefined) throw new Wait('what the vault owes the beneficiary could not be read');
       if (owedNow === 0n) {
-        // A claim of another cover of the same beneficiary, made since this credit, moved it and booked it.
+        // A claim made since this credit, of another cover of the same beneficiary or of another credit of this
+        // one (a retried claim takes all owed), moved it and booked it.
         const since = (find(`payout:${n}`)?.data as { at?: number } | undefined)?.at ?? 0;
         const taker = store.all().find((e) => {
           const d = e.data as { underwriting?: { action?: string; txId?: string }; beneficiary?: string; at?: number } | null;
-          return e.serviceId !== id && /:wr:claim:\d+$/.test(e.id) && d?.underwriting?.action === 'claim'
+          return e.id !== noteId(`claim:${n}`) && /:wr:claim:\d+$/.test(e.id) && d?.underwriting?.action === 'claim'
             && d.beneficiary === beneficiary && (d.at ?? 0) >= since;
         });
         const txOf = (taker?.data as { underwriting: { txId: string } } | undefined)?.underwriting.txId;
+        const whose = taker === undefined ? '' : taker.serviceId === id
+          ? `of breach payout ${/:wr:claim:(\d+)$/.exec(taker.id)![1]} of this service`
+          : `of service ${taker.serviceId}`;
         once(
           `claim:${n}`,
           taker !== undefined
-            ? `the payout credited for breach payout ${n} was moved by claim ${txOf} of service ${taker.serviceId}, which took all owed to ${beneficiary}; it is booked there in the vault ledger`
+            ? `the payout credited for breach payout ${n} was moved by claim ${txOf} ${whose}, which took all owed to ${beneficiary}; it is booked there in the vault ledger`
             : `the payout credited for breach payout ${n} was collected outside Brood (most likely by the buyer's own claim); the vault ledger does not show it`,
           { beneficiary, credited: credited.toString(), ...(txOf !== undefined && { takenBy: txOf }) },
         );
