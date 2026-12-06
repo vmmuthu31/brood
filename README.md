@@ -37,6 +37,30 @@ pnpm demo
 
 **ENS — not claimed as on-chain.** The registry is a local projection (`source: "local projection, not on-chain"`), served at `GET /ens/:name`. The Sepolia backend is unverified and unwired. We are not claiming the ENS prize on the strength of this.
 
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+  B[Buyer agent] -- x402 payment --> GW[Gateway]
+  GW --> K[Kernel: state machine, policy, outbox]
+  subgraph Foundry
+    AP[Quote] --> BU[Builder model] --> RT[Red Team] --> RE[Repair] --> EX[Examiner: hidden cases, signed verdict]
+  end
+  K <--> Foundry
+  BU -. paid inference .-> M[Meter] --> LLM[(NVIDIA-hosted models)]
+  EX --> SB[QuickJS sandbox] --> MN[(Mirror node)]
+  K -- premium --> UW[Underwriter]
+  UW -- reserve, issue cover, defend --> V[(WarrantyVault on Hedera EVM)]
+  WK[Warranty worker: retests, breach, expiry] --> K
+  WK -- examiner-signed breach --> V
+  V -- payout --> B
+  K -- books --> HCS[(Hedera Consensus Service)]
+  UW -- books --> HCS
+  UW --> OR[(Chainlink HBAR/USD)]
+```
+
+Models propose; the kernel disposes. Money moves only through saved transaction ids (one send per id), and the three ledgers (Foundry, Underwriter, vault) are reconciled against the mirror node.
+
 ## How it is made
 
 TypeScript on Node.js (v26), run directly. Key dependencies: x402 2.32.0 with `@x402/hedera`; `@hiero-ledger/sdk`; Solidity 0.8.39 (WarrantyVault: examiner-signed payouts, 150% minimum collateral, grace-day expiry, dead-feed expiry after 30 days); QuickJS (`quickjs-emscripten` 0.32.0, WebAssembly) sandbox with no host functions and a 250 ms deadline enforced twice; SQLite event store and outbox; Hedera Consensus Service for the books; Chainlink HBAR/USD for pricing; ethers for ABI encoding; NVIDIA-hosted models for build and repair (MiniMax flash for the fast tier, Mistral Large for the strong tier). 1,265 offline tests (vitest), including the contract on an in-process EVM and a pre-registered benchmark of how often the examiner lets a deliberately wrong service through.

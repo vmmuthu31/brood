@@ -161,7 +161,7 @@ async function load() {
   const b = d.books;
   const cards = [
     ['External Revenue', fmt(b.externalRevenue), 'ok'],
-    ['Net Margin', fmt(b.netMargin), BigInt(b.netMargin) >= 0n ? 'ok' : 'bad'],
+    ['Net margin (all runs: testing, inference and network fees; external revenue is separate)', fmt(b.netMargin), BigInt(b.netMargin) >= 0n ? 'ok' : 'warn'],
     ['Capital', fmt(b.capital), ''],
     ['Internal Costs', fmt(b.internalCosts), 'warn'],
     ['Foundry deposits to vault (collateral comes from the Underwriter)', fmt(b.deposited), ''],
