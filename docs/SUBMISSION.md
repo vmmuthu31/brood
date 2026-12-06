@@ -53,7 +53,7 @@ TypeScript on Node, run directly; x402 2.32.0 with `@x402/hedera`; `@hiero-ledge
 
 ## Links
 
-- Demo video (2m40, voiceover and subtitles): `docs/video/brood-demo.mp4`, subtitles `docs/video/brood-demo.srt`. It is narrated slides built from the real run logs and a live dashboard capture, not one continuous screen recording; it says so in its first scene. Rebuild with `python3 docs/video/make_video.py`.
+- Demo video (3m12, voiceover and subtitles): `docs/video/brood-demo.mp4`, subtitles `docs/video/brood-demo.srt`. It is narrated slides built from the real run logs and a live dashboard capture, not one continuous screen recording; it says so in its first scene. Rebuild with `python3 docs/video/make_video.py`.
 - Repo: https://github.com/vmmuthu31/brood
 - Live run log: `docs/live-e2e-run.txt`; breach run: `docs/live-breach-run.txt`
 - Foundry HCS topic: https://hashscan.io/testnet/topic/0.0.11748429
