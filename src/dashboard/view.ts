@@ -127,10 +127,11 @@ export function renderDashboardHtml(): string {
   <div class="grid" id="books"></div>
 
   <section>
-    <h2>Underwriter Price-Shock Replay (Agent vs Fixed-Rule Baseline)</h2>
+    <h2>Simulated: Underwriter Price-Shock Replay (Agent vs Fixed-Rule Baseline)</h2>
+    <div class="sub" style="margin-bottom:6px;">Simulated, not live: a fixed scenario replayed offline. Both sides are judged by the vault contract's 15,000 bps minimum.</div>
     <div id="replay-summary" class="sub" style="margin-bottom:10px;"></div>
     <table>
-      <thead><tr><th>Mode</th><th>Breaches</th><th>Halted Ticks</th><th>Min Ratio (bps)</th><th>Capital Used</th><th>Premiums Earned</th></tr></thead>
+      <thead><tr><th>Mode</th><th>Breaches</th><th>Below 100%</th><th>Covers Sold</th><th>Refused</th><th>Halted Ticks</th><th>Min Ratio (bps)</th><th>Capital Used</th><th>Premiums Earned</th></tr></thead>
       <tbody id="replay-rows"></tbody>
     </table>
   </section>
@@ -163,9 +164,9 @@ async function load() {
   document.getElementById('books').innerHTML = cards.map(([k, v, cls]) =>
     '<div class="card"><div class="label">' + k + '</div><div class="val ' + cls + '">' + v + '</div></div>'
   ).join('');
-  document.getElementById('replay-summary').textContent = d.replay.scenario + ' — ' + d.replay.summary;
+  document.getElementById('replay-summary').textContent = 'Simulated: ' + d.replay.scenario + ' — ' + d.replay.summary;
   const rows = [d.replay.agent, d.replay.baseline].map(r =>
-    '<tr><td><strong>' + r.mode + '</strong></td><td>' + r.breaches + '</td><td>' + r.haltedTicks +
+    '<tr><td><strong>' + r.mode + '</strong></td><td>' + r.breaches + '</td><td>' + r.underfundedSteps + '</td><td>' + r.coversSold + '</td><td>' + r.coversRefused + '</td><td>' + r.haltedTicks +
     '</td><td>' + r.minCollateralRatioBps + '</td><td>' + fmt(r.capitalUsed) + '</td><td>' + fmt(r.premiumsEarned) + '</td></tr>'
   ).join('');
   document.getElementById('replay-rows').innerHTML = rows;

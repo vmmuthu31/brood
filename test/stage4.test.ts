@@ -15,7 +15,8 @@ import {
 import {
   collateralRatioBps, computeCandidates, DEFAULT_GUARDRAILS, defendVault, fallbackChoice, shortfallFor,
 } from '../src/underwriter/decisions.ts';
-import { PRICE_SHOCK_SCENARIO, replayComparison } from '../src/underwriter/replay.ts';
+import { failureBps, ratioBps } from '../src/underwriter/policy.ts';
+import { PRICE_SHOCK_SCENARIO, REPLAY_GUARDRAILS, replayComparison, type ReplayScenario } from '../src/underwriter/replay.ts';
 import { checkSwapQuote, type SwapAdapter, type SwapQuote } from '../src/underwriter/swap.ts';
 import type { Vault, VaultState } from '../src/vault/client.ts';
 import { warrantyTick } from '../src/warranty/worker.ts';
@@ -287,12 +288,64 @@ describe('stage 4: underwriter decisions, optional swap, and replay', () => {
     expect(fallbackChoice([{ id: 'hold', kind: 'hold', depositTinybars: 0n, resultingRatioBps: 12000, note: '' }], 0n).id).toBe('hold');
   });
 
-  it('runs the price-drop replay against the fixed-rule baseline', async () => {
+  it('runs the price-drop replay against the fixed-rule baseline, judging both by one rule', async () => {
     const cmp = await replayComparison(PRICE_SHOCK_SCENARIO);
     expect(cmp.scenario).toBe(PRICE_SHOCK_SCENARIO.name);
-    expect(cmp.agent.minCollateralRatioBps).toBeGreaterThanOrEqual(cmp.baseline.minCollateralRatioBps);
-    expect(cmp.agent.breaches).toBeLessThanOrEqual(cmp.baseline.breaches);
-    expect(cmp.agent.premiumsEarned).toBeGreaterThan(0n);
-    expect(cmp.summary.length).toBeGreaterThan(10);
+    // Same vault, reserve and requests on both sides.
+    expect(cmp.agent.coversRequested).toBe(PRICE_SHOCK_SCENARIO.steps.length);
+    expect(cmp.baseline.coversRequested).toBe(cmp.agent.coversRequested);
+    for (const m of [cmp.agent, cmp.baseline]) expect(m.coversSold + m.coversRefused).toBe(m.coversRequested);
+    // Pinned numbers under the fixed 15_000 bps rule.
+    expect(cmp.agent).toMatchObject({ breaches: 0, underfundedSteps: 0, coversSold: 1, coversRefused: 5, minCollateralRatioBps: 14_545, capitalUsed: 0n });
+    expect(cmp.baseline).toMatchObject({ breaches: 2, underfundedSteps: 0, coversSold: 3, coversRefused: 3, minCollateralRatioBps: 7_927, capitalUsed: 3_262_500n });
+    expect(cmp.verdicts).toMatchObject({ breaches: 'agent', coversSold: 'baseline', premiumsEarned: 'baseline' });
+    expect(cmp.agentBeatBaseline).toBe(true);
+    expect(cmp.summary).toContain('Simulated');
+    // Caution is not free: the summary says where the baseline did better.
+    expect(cmp.summary).toContain('covers sold (more is better): agent 1, baseline 3 (baseline better)');
+  });
+
+  it('counts a breach by the fixed contract ratio for both sides, not by the agent\'s own larger ratio', async () => {
+    // Balance 5_000_000 against cover worth exactly 15_000 bps at t1: no breach under the contract rule. The agent's own
+    // dynamic ratio at t1 is far above that, so judging the agent by its own ratio would have called it a breach.
+    const scenario: ReplayScenario = {
+      name: 'own-ratio trap',
+      initialVaultTinybars: 5_000_000n,
+      initialReserveTinybars: 0n,
+      steps: [
+        { label: 't0', priceE8: 5_500_000n, newCoverTinybars: 3_000_000n, passes: 3, fails: 0 },
+        { label: 't1', priceE8: 4_950_000n, newCoverTinybars: 1_000_000n, passes: 0, fails: 0 },
+      ],
+    };
+    expect(ratioBps({ prices: [5_500_000n, 4_950_000n], failureBps: failureBps({ passes: 3, fails: 0 }) })).toBeGreaterThan(16_000);
+    const cmp = await replayComparison(scenario);
+    expect(cmp.agent.breaches).toBe(0);
+    expect(cmp.baseline.breaches).toBe(0);
+    // Below the contract rule at a deeper drop, both are counted the same way.
+    const deeper = await replayComparison({ ...scenario, steps: [scenario.steps[0]!, { ...scenario.steps[1]!, priceE8: 4_400_000n }] });
+    expect(deeper.agent.breaches).toBe(1);
+    expect(deeper.baseline.breaches).toBe(1);
+  });
+
+  it('reports an agent loss when the agent breaches more than the baseline', async () => {
+    // The agent is held to a 1-tinybar action cap and cannot top up; the baseline tops up after its first breach.
+    const scenario: ReplayScenario = {
+      name: 'agent cannot top up',
+      initialVaultTinybars: 5_000_000n,
+      initialReserveTinybars: 20_000_000n,
+      guardrails: { ...REPLAY_GUARDRAILS, maxActionTinybars: 1n },
+      steps: [
+        { label: 't0', priceE8: 5_500_000n, newCoverTinybars: 3_000_000n, passes: 3, fails: 0 },
+        { label: 't1', priceE8: 2_750_000n, newCoverTinybars: 0n, passes: 0, fails: 0 },
+        { label: 't2', priceE8: 2_750_000n, newCoverTinybars: 0n, passes: 0, fails: 0 },
+      ],
+    };
+    const cmp = await replayComparison(scenario);
+    expect(cmp.agent.breaches).toBeGreaterThan(cmp.baseline.breaches);
+    expect(cmp.verdicts.breaches).toBe('baseline');
+    expect(cmp.agentBeatBaseline).toBe(false);
+    expect(cmp.summary).toContain('the baseline did better than the agent');
+    expect(cmp.summary).toContain('(baseline better)');
+    expect(cmp.summary).not.toContain('agent did better');
   });
 });

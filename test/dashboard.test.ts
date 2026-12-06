@@ -38,14 +38,17 @@ describe('stage 6: dashboard and replay endpoints', () => {
     try {
       const htmlRes = await fetch(`${url}/dashboard`);
       expect(htmlRes.status).toBe(200);
-      expect(await htmlRes.text()).toContain('Autonomous Data-Service Foundry');
+      const html = await htmlRes.text();
+      expect(html).toContain('Autonomous Data-Service Foundry');
+      expect(html).toContain('Simulated');
 
       const dataRes = await fetch(`${url}/dashboard/data`);
       expect(dataRes.status).toBe(200);
-      const data = (await dataRes.json()) as { coverageCapTinybars?: string; replay: { scenario: string } };
+      const data = (await dataRes.json()) as { coverageCapTinybars?: string; replay: { scenario: string; summary: string } };
       // No warranty is sold here, so no cover cap is shown.
       expect(data.coverageCapTinybars).toBeUndefined();
       expect(data.replay.scenario).toContain('price shock');
+      expect(data.replay.summary).toContain('Simulated');
 
       const replayRes = await fetch(`${url}/replay`);
       expect(replayRes.status).toBe(200);
