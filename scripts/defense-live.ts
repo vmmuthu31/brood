@@ -10,7 +10,7 @@ import { lockDataDir } from '../src/app/lock.ts';
 import { openData, openWarrantyData } from '../src/app/stack.ts';
 import { depositToVault } from '../src/app/vault.ts';
 import { defendVault, mirrorReserve } from '../src/underwriter/decisions.ts';
-import { canonicalTxId } from '../src/ledger/ledger.ts';
+import { canonicalTxId, Ledger } from '../src/ledger/ledger.ts';
 import { hashscanTx } from '../src/payments/hashscan.ts';
 import { ORACLE_CONTRACT } from '../src/sources/fetcher.ts';
 import { breachSigner, coverIdOf, type Hex } from '../src/vault/breach.ts';
@@ -53,6 +53,9 @@ try {
   for (const account of own) checkId('own account', account);
   const { outbox } = openData(dataDir, own);
   const uwData = openWarrantyData(dataDir, own);
+  // The throwaway vault is not ours to keep: its side of every deposit goes in a scratch ledger, never in the real
+  // vault ledger (that one is reconciled against VAULT_ID, and would show these entries as unmatched).
+  const scratchVaultLedger = new Ledger(':memory:', own);
   const newTxId = () => canonicalTxId(TransactionId.generate(uw).toString());
   const signer = breachSigner(PrivateKey.generateECDSA());
   const feed = ORACLE_CONTRACT.toLowerCase() as Hex;
@@ -66,7 +69,7 @@ try {
 
   console.log('2. deposit 0.8 HBAR: above the 0.75 HBAR a half-HBAR cover will need, below its 0.9 HBAR (120 %) target');
   const { deposited } = await depositToVault({
-    store: uwData.store, ledger: uwData.ledger, vaultLedger: uwData.vaultLedger, outbox, vault, underwriterId: uw,
+    store: uwData.store, ledger: uwData.ledger, vaultLedger: scratchVaultLedger, outbox, vault, underwriterId: uw,
     amount: (ONE_HBAR * 8n) / 10n, log: (l) => console.log(`   ${l}`),
   });
   console.log(`   ${hashscanTx(deposited!.txId)}`);
@@ -88,7 +91,7 @@ try {
 
   console.log('4. run the defense (the app\'s own defendVault, rule-based fallback)');
   const decision = await defendVault({
-    store: uwData.store, ledger: uwData.ledger, vaultLedger: uwData.vaultLedger, outbox, vault, underwriterId: uw,
+    store: uwData.store, ledger: uwData.ledger, vaultLedger: scratchVaultLedger, outbox, vault, underwriterId: uw,
     availableReserve: () => mirrorReserve(uw, fetch),
   });
   console.log(`   decision: ${decision.kind} chosenBy=${decision.chosenBy} deposit=${decision.depositTinybars} tinybars`);

@@ -5,6 +5,7 @@
 import { readFile } from 'node:fs/promises';
 import { configFrom, WARRANTY_ENV } from '../src/app/config.ts';
 import { breakable, runEndToEnd } from '../src/app/e2e.ts';
+import { publicationCostFrom } from '../src/app/stack.ts';
 import { testnetWarranty } from '../src/app/vault.ts';
 import { loadRequest } from '../src/buyer/cli.ts';
 import { examinerKeyFrom } from '../src/foundry/verdict.ts';
@@ -20,13 +21,14 @@ try {
   const { warranty, ...config } = configFrom(env, ['BUYER_ID', 'BUYER_KEY', ...llmReq, ...WARRANTY_ENV]);
   const { id, key } = config.foundry;
   const uw = warranty!.underwriter;
-  const request = new URL('../examples/balance-request.json', import.meta.url);
+  const request = new URL('../examples/balance-request-priced.json', import.meta.url);
   // Breaking it changes every answer, as of any time: what a pinned retest can prove.
   const source = breakable(mirrorFetcher());
   const { problems } = await runEndToEnd({
     stack: {
       ...config, complete: llmComplete(env), examinerKey: examinerKeyFrom(env), fetcher: source.fetcher,
       economy: DEFAULT_ECONOMY_CONFIG,
+      publicationCost: publicationCostFrom(env),
       // The run drives the worker itself; no timer.
       warranty: { ...testnetWarranty(config.foundry, warranty!), tickMs: 0 },
     },

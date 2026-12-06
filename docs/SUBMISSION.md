@@ -24,7 +24,7 @@ Models propose; a deterministic kernel disposes. A model never moves funds. Ever
 
 ## Tracks
 
-**Hedera: Most Profitable Agent: the Foundry.** It quotes only when income meets cost plus a margin (the live quote: income 2,000,000 vs threshold 800,160), books every network fee, and keeps a ledger in which internal transfers (Foundry to Underwriter premium) are never counted as outside revenue. The ledger and the HCS publication are the evidence. We report revenue honestly: in our own runs the buyer is our account, so external revenue is 0 and we say so.
+**Hedera: Most Profitable Agent: the Foundry.** It quotes only when income meets cost plus a margin. Our first live quote ignored network fees (income 2,000,000 vs threshold 800,160) and lost money per sale; the quote now counts the Foundry's HCS publication cost (3,500,000 tinybars measured from the live runs) and a live run accepted a request at income 6,500,000 vs threshold 6,304,915, books every network fee, and keeps a ledger in which internal transfers (Foundry to Underwriter premium) are never counted as outside revenue. The ledger and the HCS publication are the evidence. We report revenue honestly: in our own runs the buyer is our account, so external revenue is 0 and we say so.
 
 **Hedera: Smartest DeFi Agent: the Underwriter.** It reserves collateral before the buyer pays, refuses covers when the vault is short or the oracle is stale, and runs a vault defense with guardrails (2 HBAR per action, 10 HBAR per day, 120% target buffer, cooldown and back-off, halt on a bad price). A replay of a price-shock scenario compares it with a fixed-rule baseline under one breach rule: 0 breaches vs 2, but it sells fewer covers (1 vs 3), and the dashboard shows that trade-off plainly. The replay is simulated, not live.
 
@@ -32,7 +32,7 @@ Models propose; a deterministic kernel disposes. A model never moves funds. Ever
 
 ## How it is made
 
-TypeScript on Node, run directly; x402 2.32.0 with `@x402/hedera`; `@hiero-ledger/sdk`; Solidity 0.8.39 (WarrantyVault: examiner-signed payouts, 150% minimum collateral, grace-day expiry, dead-feed expiry after 30 days); ethers; QuickJS (WebAssembly) sandbox with no host functions, a 250 ms deadline enforced twice; SQLite event store and outbox; Hedera Consensus Service for the books; Chainlink HBAR/USD for pricing; NVIDIA-hosted models for build and repair (MiniMax flash for the fast tier, Mistral Large for the strong tier). 1,264 offline tests (vitest), including the contract on an in-process EVM and a pre-registered benchmark of how often the examiner lets a deliberately wrong service through.
+TypeScript on Node, run directly; x402 2.32.0 with `@x402/hedera`; `@hiero-ledger/sdk`; Solidity 0.8.39 (WarrantyVault: examiner-signed payouts, 150% minimum collateral, grace-day expiry, dead-feed expiry after 30 days); ethers; QuickJS (WebAssembly) sandbox with no host functions, a 250 ms deadline enforced twice; SQLite event store and outbox; Hedera Consensus Service for the books; Chainlink HBAR/USD for pricing; NVIDIA-hosted models for build and repair (MiniMax flash for the fast tier, Mistral Large for the strong tier). 1,265 offline tests (vitest), including the contract on an in-process EVM and a pre-registered benchmark of how often the examiner lets a deliberately wrong service through.
 
 ## Honest limits
 

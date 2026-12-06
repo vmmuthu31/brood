@@ -1,7 +1,7 @@
 // Runs the meter, the gateway and the warranty worker so that outside teams can buy warranted services.
 // Testnet only.
 //   pnpm serve
-import { bookCapitalFirst, startStack } from '../src/app/stack.ts';
+import { bookCapitalFirst, publicationCostFrom, startStack } from '../src/app/stack.ts';
 import { configFrom, WARRANTY_ENV } from '../src/app/config.ts';
 import { testnetWarranty } from '../src/app/vault.ts';
 import { examinerKeyFrom } from '../src/foundry/verdict.ts';
@@ -26,6 +26,7 @@ try {
     gatewayPort: Number(env.GATEWAY_PORT || 4020),
     meterPort: Number(env.METER_PORT || 4021),
     economy: DEFAULT_ECONOMY_CONFIG,
+    publicationCost: publicationCostFrom(env),
     // The worker runs once at the start (covers left pending are issued) and then every minute.
     warranty: testnetWarranty(config.foundry, warranty!),
     // Before any request is taken; if it keeps failing and no capital is recorded, serve does not start.

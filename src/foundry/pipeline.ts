@@ -38,6 +38,11 @@ export interface PipelineDeps {
   economy?: () => Economy;
   /** The warranty premium a request with this activation fee is quoted with. Without it, PIPELINE_DEFAULTS.premium. */
   premium?: (activationFee: bigint) => bigint;
+  /**
+   * The Foundry's own network cost of carrying one service (the HCS messages of its book, mostly), counted as a
+   * running cost in the quote. Without it 0: the quote then ignores network fees (the offline tests do).
+   */
+  publicationCost?: bigint;
 }
 
 /** Room held for the asks of one build round. */
@@ -189,7 +194,7 @@ export function openRequest(deps: PipelineDeps, request: NewRequest): { id: stri
     activationFee: request.activationFee,
     pricePerCall: request.pricePerCall,
     buildCost: buildCostOf(deps.meterPrice, strongPrice(deps)),
-    runningCost: 0n,
+    runningCost: deps.publicationCost ?? 0n,
     priceFloor: PRICE_FLOOR,
   };
   // A refusal by policy is a decline like any other, with its reason in the stored decline data.

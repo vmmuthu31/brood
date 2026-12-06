@@ -37,6 +37,21 @@ export const METER_PRICE_STRONG = 2n * METER_PRICE;
 export const WARRANTY_TICK_MS = 60_000;
 
 /** The Underwriter and its vault, run beside the Foundry in the same process. */
+/**
+ * What a live service costs the Foundry in network fees, from the live runs of 2026-12-06: the Foundry's fees grew
+ * by 3,474,737 tinybars over one full warranted lifecycle (about 5 to 7 HCS messages). Rounded up. A guess for a
+ * quote, not a measurement per message; override with PUBLICATION_COST_TINYBARS.
+ */
+export const LIVE_PUBLICATION_COST = 3_500_000n;
+
+/** The publication cost a live run quotes with: PUBLICATION_COST_TINYBARS, or LIVE_PUBLICATION_COST. */
+export function publicationCostFrom(env: NodeJS.ProcessEnv): bigint {
+  const raw = env.PUBLICATION_COST_TINYBARS;
+  if (raw === undefined || raw === '') return LIVE_PUBLICATION_COST;
+  if (!/^\d+$/.test(raw)) throw new Error('PUBLICATION_COST_TINYBARS must be a whole number of tinybars');
+  return BigInt(raw);
+}
+
 export interface StackWarranty {
   underwriterId: string;
   /** The vault, written to as the Underwriter (hederaVault on testnet). */
@@ -72,6 +87,8 @@ export interface StackOptions {
   meterPort?: number;
   /** The economy policy, read from the books for each request. Without it none applies. */
   economy?: EconomyConfig;
+  /** The Foundry's network fees per service, counted in every quote (see PipelineDeps.publicationCost). Default 0. */
+  publicationCost?: bigint;
   /**
    * Runs before anything listens, so no request is taken before it ends. A throw stops the start. With a
    * warranty it is also given the Underwriter's and the vault's ledgers.
@@ -278,6 +295,7 @@ async function start(o: StackOptions, release: () => void): Promise<Stack> {
         foundryId: foundry.id,
         meterPrice: METER_PRICE,
         meterPriceStrong: METER_PRICE_STRONG,
+        ...(o.publicationCost !== undefined && { publicationCost: o.publicationCost }),
         signer: signerFor(o.examinerKey),
         ...(policy !== undefined && { economy: () => economy(ledger.books(), policy) }),
         now,

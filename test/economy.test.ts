@@ -136,6 +136,16 @@ describe('economy in the pipeline', () => {
     expect(openRequest(deps({ economy: normal }), request(17_800_000n)).state).toBe('quoted');
   });
 
+  it('counts the publication cost as a running cost, so a quote that ignored network fees is declined', () => {
+    // Without it: cost 15_000_000, threshold 18_000_000 (as above). A publication cost of 2_500_000 makes the cost 17_500_000 and the threshold 21_000_000.
+    const fee = 17_800_000n; // income 18_000_000: quoted without the cost, declined with it
+    expect(openRequest(deps({ economy: normal }), request(fee)).state).toBe('quoted');
+    const r = openRequest(deps({ economy: normal, publicationCost: 2_500_000n }), request(fee));
+    expect(r.state).toBe('declined');
+    expect(r.quote.cost).toBe(17_500_000n);
+    expect(openRequest(deps({ economy: normal, publicationCost: 2_500_000n }), request(21_000_000n)).state).toBe('quoted'); // threshold 21_000_000
+  });
+
   it('careful margin raises the threshold', () => {
     const fee = 19_000_000n; // income 19_200_000: between 18_000_000 and 21_000_000
     expect(openRequest(deps({ economy: normal }), request(fee)).state).toBe('quoted');
