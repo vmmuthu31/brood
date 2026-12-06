@@ -11,13 +11,14 @@ Copy-paste material for the ETHGlobal Agentic Markets form. Everything here is c
 Anyone can sell an agent an API. Nobody guarantees it. Brood is two cooperating Hedera agents:
 
 - **The Foundry** takes a request, quotes a price, has a model write a small JavaScript data service that runs in a QuickJS sandbox, attacks it with a Red Team, repairs it, and examines it against hidden test cases the builder never sees. The examiner signs its verdict with its own key. The service is then sold per call over **x402** on Hedera.
-- **The Underwriter** is a second agent with its own account, key, ledger and logs. It prices a **warranty** on every sale, holds HBAR collateral in a **WarrantyVault** smart contract, and defends that collateral (top-ups under hard caps). The service is retested while on sale. When two retests prove it broken, the examiner signs a breach and the vault **pays the buyer from the Underwriter's collateral**. The service is then quarantined and retired.
+- **The Underwriter** is a second agent with its own account, key, ledger and logs. It prices a **warranty** on every sale, holds HBAR collateral in a **WarrantyVault** smart contract, and defends that collateral (top-ups under hard caps, run live once). The service is retested while on sale. When two retests prove it broken, the examiner signs a breach and the vault **pays the buyer from the Underwriter's collateral**. The service is then quarantined and retired.
 
 Models propose; a deterministic kernel disposes. A model never moves funds. Every transaction id is saved before it is sent (one send per id, recovery by status), and three ledgers (Foundry, Underwriter, vault) must reconcile against the mirror node.
 
 ## What ran live on Hedera testnet (2026-12-06)
 
 - `pnpm vault:probe`: deployed a WarrantyVault, deposited 1 HBAR, issued a cover to the buyer, and paid it out on an examiner-signed breach. The buyer received 49,999,989 tinybars. The settings check passed and the Chainlink HBAR/USD feed was read on-chain.
+- `pnpm defense:live`: the Underwriter's vault defense on a throwaway vault. The vault held 106.7% of the collateral its cover requires, against a 120% target. The app's own `defendVault` chose a top-up (10,000,000 tinybars, rule-based) and the mirror node then showed exactly 120.0%. Log: `docs/live-defense-run.txt`.
 - `pnpm e2e`: one warranted sale end to end: quote, build, Red Team, repair, exam (passed), paid x402 activation (1,000,000 tinybars, settled through the facilitator) and a paid call (50,000 tinybars), on-chain cover, retest, publication to two HCS topics (Foundry and Underwriter), and reconciliation with nothing missing or unmatched in all three ledgers. Full log: `docs/live-e2e-run.txt`.
 - `pnpm e2e --breach`: the same sale, then the data source was broken on purpose. The next retest quarantined the service, a confirming retest a minute later failed too, the examiner signed the breach, and the vault paid the buyer 994,565 tinybars from the Underwriter's collateral. The service went to `retired`, its ENS name was revoked (HTTP 410), and all three ledgers reconciled with nothing missing or unmatched. Log: `docs/live-breach-run.txt`.
 
@@ -39,7 +40,7 @@ TypeScript on Node, run directly; x402 2.32.0 with `@x402/hedera`; `@hiero-ledge
 - A retest can prove a service broken only when it changes its **past** (pinned replay); a service wrong only on live data is not caught.
 - The Underwriter's top-up choice is the deterministic rule-based fallback; no model chooses it. No swap adapter exists.
 - On-chain scheduled expiry (HIP-1215) is not built; the worker calls `expire`.
-- The price-shock defense top-up has run only offline. No outside team has bought a service yet. Thresholds are first guesses, not calibrated.
+- The defense top-up has run live once, on a throwaway vault we under-funded on purpose; it has not yet reacted to a real price move inside the running service. No outside team has bought a service yet. Thresholds are first guesses, not calibrated.
 - Known small gaps: `claimFor` can under-book if another cover of the same beneficiary credits between its read and send; the Underwriter keeps the premium on an abandoned cover; the latest defense decision is kept in memory only.
 - Testnet only. No real money.
 

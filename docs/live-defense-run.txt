@@ -1,0 +1,18 @@
+
+> brood@ defense:live /Users/barfi/Downloads/agenticmarkets
+> node --env-file=.env scripts/defense-live.ts
+
+1. deploy a throwaway vault
+   vault 0.0.11761867
+2. deposit 0.8 HBAR: above the 0.75 HBAR a half-HBAR cover will need, below its 0.9 HBAR (120 %) target
+   https://hashscan.io/testnet/transaction/0.0.11734484-1796558280-781523197
+3. issue a cover worth half an HBAR to the buyer
+   https://hashscan.io/testnet/transaction/0.0.11734484-1796558288-327002596
+   before: balance=80000000 required=75000000 ratio=10666.666666666666 bps (target 12000)
+4. run the defense (the app's own defendVault, rule-based fallback)
+   decision: top_up chosenBy=fallback deposit=10000000 tinybars
+   reason: restores ratio to 12000 bps via direct top-up
+   https://hashscan.io/testnet/transaction/0.0.11734484-1796558296-022950675
+5. check it on the mirror node
+   after: balance=90000000 required=75000000 ratio=12000 bps
+   the defense topped the vault back above its target buffer.

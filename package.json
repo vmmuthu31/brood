@@ -19,6 +19,7 @@
     "vault:deploy": "node --env-file=.env scripts/vault-deploy.ts",
     "vault:deposit": "node --env-file=.env scripts/vault-deposit.ts",
     "vault:probe": "node --env-file=.env scripts/vault-probe.ts",
+    "defense:live": "node --env-file=.env scripts/defense-live.ts",
     "benchmark:register": "node --env-file-if-exists=.env benchmark/run.ts register",
     "benchmark:run": "node --env-file-if-exists=.env benchmark/run.ts run"
   },
