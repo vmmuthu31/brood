@@ -962,6 +962,12 @@ describe('the warranty, end to end, offline', () => {
     expect(foundrySent.some((m) => m.type === 'retest' || m.type === 'underwriting')).toBe(false);
     expect(foundrySent.filter((m) => m.kind === 'premium')).toHaveLength(1);
     expect(w.lines.join('\n')).toContain(`UNDERWRITER_TOPIC_ID=${UW_TOPIC}`);
+    // `pnpm demo` (scripts/demo.ts) shows this run: the same lines the live run printed, with simulated time.
+    if (process.env.BROOD_DEMO) {
+      console.log(`\n${w.lines.join('\n')}\n`);
+      console.log(`RESULT: service ${result.state}; payouts from the vault: ${w.fake.v.payouts.length}; ENS after retirement: HTTP ${result.warranty!.ens.status} (revoked)`);
+      console.log(`RESULT: books reconcile -> ${JSON.stringify(result.reconciliations)}`);
+    }
   }, 60_000);
 
   it('without a broken source ends alive, with its cover issued and one healthy retest', async () => {

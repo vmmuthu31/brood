@@ -11,6 +11,15 @@ Brood is two cooperating autonomous agents on Hedera testnet. They build a paid 
 
 > Repo: <https://github.com/vmmuthu31/brood> · Testnet only · No real money.
 
+## Try it in 5 seconds, no keys
+
+```
+pnpm install
+pnpm demo
+```
+
+`pnpm demo` runs the whole lifecycle offline against fakes (facilitator, mirror node, model, HCS, vault): quote, hidden-test exam, paid activation and call, cover, retest, a source broken on purpose, quarantine, signed breach, payout, retirement, revoked ENS name, three reconciled books. Time is simulated. Ids and links it prints are fake; the real testnet runs are below.
+
 ## Live runs on Hedera testnet (2026-12-06)
 
 | Command | What ran |
@@ -318,6 +327,7 @@ Needs Node 26 or newer and pnpm 10.
 
 | Command | Does |
 |---|---|
+| `pnpm demo` | The offline breach lifecycle with its log shown, against fakes; no keys, no network, about 5 seconds |
 | `pnpm test` | All tests, offline; about 2 to 4 minutes, longer on a busy machine |
 | `pnpm typecheck` | `tsc --noEmit` |
 | `pnpm examiner-key` | Writes a new examiner key to `.env` and prints its public key. Offline, spends nothing |

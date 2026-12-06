@@ -44,6 +44,10 @@ TypeScript on Node, run directly; x402 2.32.0 with `@x402/hedera`; `@hiero-ledge
 - Known small gaps: `claimFor` can under-book if another cover of the same beneficiary credits between its read and send; the Underwriter keeps the premium on an abandoned cover; the latest defense decision is kept in memory only.
 - Testnet only. No real money.
 
+## Try it
+
+`pnpm install && pnpm demo` runs the whole lifecycle offline in seconds, with no keys (fakes; ids and links it prints are fake). Real testnet runs: `docs/live-*.txt`.
+
 ## Links
 
 - Demo video (2m40, voiceover and subtitles): `docs/video/brood-demo.mp4`, subtitles `docs/video/brood-demo.srt`. It is narrated slides built from the real run logs and a live dashboard capture, not one continuous screen recording; it says so in its first scene. Rebuild with `python3 docs/video/make_video.py`.
