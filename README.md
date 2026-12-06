@@ -2,7 +2,7 @@
 
 **Anyone can sell an agent an API. Nobody guarantees it. Brood does.**
 
-Brood is two cooperating autonomous agents on Hedera testnet. They build a paid data service on request, prove it against hidden tests, back it with real on-chain collateral, and retire it when it breaks — without manual oversight.
+Brood is two cooperating autonomous agents on Hedera testnet. They build a paid data service on request, prove it against hidden tests, back it with real on-chain collateral, and retire it when it breaks, autonomously. (We operate the examiner and underwriter keys; see Honest limits.)
 
 - **The Foundry** takes a request, quotes a price, has a model write a small JavaScript data service that runs in a QuickJS WebAssembly sandbox, attacks it with a Red Team, repairs it, and runs it against hidden test cases the builder never sees. The examiner signs its verdict with its own key. Passing services are sold per-call over **x402** on Hedera.
 - **The Underwriter** is a separate agent with its own account, keys, and ledger. It prices a **warranty** on every sale, holds HBAR collateral in a **WarrantyVault** smart contract, and defends that collateral with guardrails. The service is retested while live. When two retests confirm it is broken, the examiner signs a breach and the vault automatically pays the buyer from the Underwriter's collateral. The service is quarantined, retired, and its ENS name revoked.
@@ -22,7 +22,7 @@ Brood is two cooperating autonomous agents on Hedera testnet. They build a paid 
 
 ## Tracks
 
-**Hedera — Most Profitable Agent (the Foundry).** The Foundry quotes only when income meets cost plus margin (live quote: income 2,000,000 vs threshold 800,160). It books every network fee and keeps a ledger in which internal transfers (Foundry → Underwriter premium) are never counted as outside revenue. The ledger and the HCS publication are the evidence. External revenue in our own runs is 0 and we say so, because the buyer is our own account.
+**Hedera — Most Profitable Agent (the Foundry).** The Foundry quotes only when income meets cost plus margin (live quote: income 2,000,000 vs threshold 800,160). It books every network fee and keeps a ledger in which internal transfers (Foundry → Underwriter premium) are never counted as outside revenue. The ledger and the HCS publication are the evidence. Network fees dominate: in our live runs the net margin is negative (the dashboard shows about -52.8M tinybars across all runs, testing included) and external revenue is 0, because the buyer is our own account.
 
 **Hedera — Smartest DeFi Agent (the Underwriter).** The Underwriter reserves collateral before the buyer pays, refuses covers when the vault is short or the oracle is stale, and runs a vault defense with guardrails (2 HBAR per action, 10 HBAR per day, 120% target buffer, cooldown, back-off, halt on a bad price). A replay of a price-shock scenario compares it against a fixed-rule baseline under one breach rule: 0 breaches vs 2, but it sells fewer covers (1 vs 3) — it is safer because it sold less. The dashboard shows that trade-off plainly. The replay is simulated, not live.
 
@@ -30,7 +30,7 @@ Brood is two cooperating autonomous agents on Hedera testnet. They build a paid 
 
 ## How it is made
 
-TypeScript on Node.js (v26), run directly. Key dependencies: x402 2.32.0 with `@x402/hedera`; `@hiero-ledger/sdk`; Solidity 0.8.39 (WarrantyVault: examiner-signed payouts, 150% minimum collateral, grace-day expiry, dead-feed expiry after 30 days); QuickJS (`quickjs-emscripten` 0.32.0, WebAssembly) sandbox with no host functions and a 250 ms deadline enforced twice; SQLite event store and outbox; Hedera Consensus Service for the books; Chainlink HBAR/USD for pricing; ethers for ABI encoding; NVIDIA-hosted models for build and repair (MiniMax flash for the fast tier, Mistral Large for the strong tier). 2,500+ offline tests (vitest), including the contract on an in-process EVM and a pre-registered benchmark of how often the examiner lets a deliberately wrong service through.
+TypeScript on Node.js (v26), run directly. Key dependencies: x402 2.32.0 with `@x402/hedera`; `@hiero-ledger/sdk`; Solidity 0.8.39 (WarrantyVault: examiner-signed payouts, 150% minimum collateral, grace-day expiry, dead-feed expiry after 30 days); QuickJS (`quickjs-emscripten` 0.32.0, WebAssembly) sandbox with no host functions and a 250 ms deadline enforced twice; SQLite event store and outbox; Hedera Consensus Service for the books; Chainlink HBAR/USD for pricing; ethers for ABI encoding; NVIDIA-hosted models for build and repair (MiniMax flash for the fast tier, Mistral Large for the strong tier). 1,264 offline tests (vitest), including the contract on an in-process EVM and a pre-registered benchmark of how often the examiner lets a deliberately wrong service through.
 
 ## Honest limits
 
@@ -60,7 +60,7 @@ Stage 2 changes how a service is built and judged: the model now writes a small 
 | | |
 |---|---|
 | Built | Request, quote, build, Red Team, repair, exam, activation, paid calls, ledger, network fee booking, HCS publication, reconciliation, buyer kit, sandboxed code specs, per-tier paid meter, economy policy (applied by `serve` and `e2e`), examiner v2 with signed verdicts, pre-registered benchmark; stage 3: WarrantyVault contract, Underwriter with rule-based pricing and capacity, cover at activation, retests, breach signing, payout, expiry, three ledgers (Foundry, Underwriter, vault); stage 4 groundwork: Underwriter decision engine with replayed baseline, vault defense run by the warranty worker (rule-based fallback only, top-ups only), ENS subname registry as a local projection (not on-chain) synced after each warranty tick and served at `GET /ens/:name`, buyer kit by name, live dashboard |
-| Tested | Offline only, with a fake facilitator, mirror node, model, topic submission and vault (`pnpm test`); the contract on an in-process EVM; the offline benchmark (`pnpm benchmark:run`) |
+| Tested | The offline suite (`pnpm test`, 1,264 tests) uses a fake facilitator, mirror node, model, topic submission and vault; the contract runs on an in-process EVM; the offline benchmark (`pnpm benchmark:run`). What ran live on testnet is in the table above |
 | Read-only against the live testnet | The mirror node and the price oracle (`docs/probe-results.md`); the example request's exam passed against the live mirror node with a hand-written service on 2026-12-03 |
 | Run live on testnet (2026-12-06) | `pnpm defense:live` (the app's own `defendVault` on a throwaway vault at 10,667 bps of required collateral against a 12,000 bps target: it chose a rule-based top-up of 10,000,000 tinybars and the mirror node then showed 12,000 bps; `docs/live-defense-run.txt`); `pnpm vault:probe` (deploy, 1 HBAR deposit, cover, signed payout of 49,999,989 tinybars to the buyer; unitsPerHbar = 100,000,000 confirmed); `pnpm e2e` (live x402 settlement through the facilitator, a real model via NVIDIA, on-chain cover, HCS topics, ledgers reconciled with nothing missing or unmatched); see `docs/live-e2e-run.txt` |
 | Not yet run | The live benchmark and `pnpm benchmark:register` with an HCS anchor, a purchase by an outside team, a defense reacting to a real price shock inside `serve` (the top-up itself has run live, see above) |
@@ -199,7 +199,7 @@ Every verdict is signed (`src/foundry/verdict.ts`): ECDSA secp256k1 over the has
 
 `bookFees` (`src/ledger/fees.ts`) reads the Foundry account's history from the mirror node and books each transaction it paid for that moved no money (an HCS submit, a topic creation) as a `fee` cost, in the amount the mirror node says was charged, once. A failed transaction the account was charged for is booked; a child transaction is not (its fee is part of its parent's). `pnpm e2e` and `pnpm publish-books` do this before they publish and reconcile; `pnpm serve` does not, so net margin from a served directory includes fees only after `publish-books` has run.
 
-Caveats: only fees paid by the **Foundry account** are booked, not the buyer's or the meter's. The HCS fees have **never been measured** on the live network (see below). Fee entries are derived from the chain and are not published to HCS one by one.
+Caveats: only fees paid by the **Foundry account** are booked, not the buyer's or the meter's. Network fees are now measured live: the Foundry's network fees booked in the live e2e run total 48,765,037 tinybars (`docs/live-e2e-run.txt`); there is no per-message figure. Fee entries are derived from the chain and are not published to HCS one by one.
 
 ### The benchmark
 
@@ -399,7 +399,7 @@ Amounts are in tinybars (100,000,000 = 1 HBAR).
 - **Capital:** money the Foundry account received before it first sent any is booked as capital. A later top-up is not, and reconciliation then reports it as missing. Do not top up the Foundry during a demo. The Underwriter sells nothing to outsiders, so every payment it receives from an account that is not ours is booked as capital, a top-up after its first spend included; a payment from one of our accounts that is not a premium is never capital, and reconciliation reports it.
 - **Network fees** paid by the Foundry account are booked once `e2e` or `publish-books` has run (see above), and so are those paid by the Underwriter, in its own ledger. Fees paid by other accounts, and fees before that run, are not in net margin.
 - **Three ledgers.** The Foundry's (sales, inference, premiums paid), the Underwriter's (capital, premiums received, deposits) and the vault's (deposits in, payouts out). Each is reconciled against its own account. A premium and a deposit are internal on both sides. Collateral counts as `deposited`, not as a cost or capital.
-- **HCS fees are not small next to a call** (estimates, not yet measured): each message submitted costs roughly $0.0001 to $0.0008, which at about 5 US cents per HBAR is about 0.2M to 1.5M tinybars, several times the price of a 50,000-tinybar call. Creating the topic costs about $0.01. One message is sent per ledger entry and per verdict. Read the real `charged_tx_fee` from the mirror node on the first live run: the first `publish-books` will book it.
+- **HCS fees are not small next to a call** (estimates; the live e2e run booked 48,765,037 tinybars of Foundry network fees in total, `docs/live-e2e-run.txt`): each message submitted costs roughly $0.0001 to $0.0008, which at about 5 US cents per HBAR is about 0.2M to 1.5M tinybars, several times the price of a 50,000-tinybar call. Creating the topic costs about $0.01. One message is sent per ledger entry and per verdict. Read the real `charged_tx_fee` from the mirror node on the first live run: the first `publish-books` will book it.
 
 ## Disclosures
 
@@ -425,7 +425,7 @@ Amounts are in tinybars (100,000,000 = 1 HBAR).
 ## Known limitations
 
 - **Everything is still untested on the live testnet:** payments, settlement, HCS publication, the real model, the live benchmark.
-- **HCS fees are unmeasured**, and the net margin is only as good as the fee booking, which covers the Foundry account alone.
+- **HCS and network fees are measured only in aggregate**, and the net margin is only as good as the fee booking, which covers the Foundry account alone.
 - A buyer who controls live data can no longer force a failed exam by changing it between commitment and exam: documents that differ between the two runs of a case give an inconclusive verdict. A buyer can still force **inconclusive** exams that way, and three end the service. An expectation on data that changes and is not pinned with `asOf` is therefore inconclusive, not a clear verdict.
 - Exams are unpaid. Their inference is capped at 60 completions an hour and 2 exams at once, for all services together, and **one stranger can use up the cap**.
 - An unbooked settlement, or a settled activation that did not activate the service, needs manual repair. There is no tool for it. A booked activation fee is not asked for again: further attempts get a 409.
